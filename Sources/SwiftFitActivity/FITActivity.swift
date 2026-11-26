@@ -71,8 +71,9 @@ public enum FITActivityParser {
     var points: [FITTrackPoint] = []
     points.reserveCapacity(fit.messages.count / 4)
 
+    var distanceTicks: UInt64 = 0  // Accumulated distance in sixteenths of a metre.
     for message in fit.messages where message.globalMessageNumber == FITGlobalMessage.record {
-      guard let point = recordPoint(from: message) else { continue }
+      guard let point = recordPoint(from: message, distanceTicks: &distanceTicks) else { continue }
       points.append(point)
     }
 
@@ -82,7 +83,7 @@ public enum FITActivityParser {
       laps: fit.messages.filter { $0.globalMessageNumber == FITGlobalMessage.lap })
   }
 
-  private static func recordPoint(from message: Message) -> FITTrackPoint? {
+  private static func recordPoint(from message: Message, distanceTicks: inout UInt64) -> FITTrackPoint? {
     let timestamp = message.uint32Field(number: FITRecordField.timestamp)
 
     let latitude = message.sint32Field(number: FITRecordField.positionLat).flatMap { raw -> Double? in
@@ -97,18 +98,20 @@ public enum FITActivityParser {
 
     let heartRate = message.uint8Field(number: FITRecordField.heartRate)
 
-    let speedMps: Double?
-    if let raw = message.uint32Field(number: FITRecordField.enhancedSpeed), raw != 0xFFFF_FFFF {
-      speedMps = Double(raw) / 1000.0
-    } else if let raw = message.uint16Field(number: FITRecordField.speed), raw != 0xFFFF {
-      speedMps = Double(raw) / 1000.0
-    } else {
-      speedMps = nil
-    }
+    let packed = packedSpeedDistance(from: message)
+    let rawSpeed =
+      message.uint32Field(number: FITRecordField.enhancedSpeed)
+      ?? message.uint16Field(number: FITRecordField.speed).map(UInt32.init)
+    let speedMps = rawSpeed.map { Double($0) / 1000 } ?? packed.speed.map { Double($0) / 100 }
 
     let distanceMeters: Double?
     if let raw = message.uint32Field(number: FITRecordField.distance) {
-      distanceMeters = Double(raw) / 100.0
+      distanceTicks = UInt64(raw) * 16 / 100
+      distanceMeters = Double(raw) / 100
+    } else if let lowBits = packed.distance {
+      // Only the low 12 bits are transmitted. The modular delta handles rollover.
+      distanceTicks += (UInt64(lowBits) &- distanceTicks) & 0xFFF
+      distanceMeters = Double(distanceTicks) / 16
     } else {
       distanceMeters = nil
     }
@@ -132,4 +135,13 @@ public enum FITActivityParser {
     )
   }
 
+  private static func packedSpeedDistance(from message: Message) -> (speed: UInt16?, distance: UInt16?) {
+    guard let field = message.field(number: FITRecordField.compressedSpeedDistance), field.baseType == .byte,
+      field.values.count >= 2, case .byte(let low) = field.values[0], case .byte(let middle) = field.values[1]
+    else { return (nil, nil) }
+
+    let speed = UInt16(low) | UInt16(middle & 0x0F) << 8
+    guard field.values.count >= 3, case .byte(let high) = field.values[2] else { return (speed, nil) }
+    return (speed, UInt16(middle >> 4) | UInt16(high) << 4)
+  }
 }

@@ -95,4 +95,26 @@ import Testing
     #expect(summary.subSport == .treadmill)
     #expect(abs((summary.sessionDistanceMeters ?? 0) - 425.0) < 0.01)
   }
+
+  @Test func unpacksSpeedAndAccumulatesDistanceAcrossRecords() throws {
+    var writer = FITWriter()
+    let records = try writer.define(
+      globalMessageNumber: FITGlobalMessage.record,
+      fields: [
+        (253, 4, .uint32), (8, 3, .byte), (6, 2, .uint16), (5, 4, .uint32), (73, 4, .uint32),
+      ])
+    try writer.write(localType: records, values: [.uint32(0), .bytes([0x62, 0x01, 0])])
+    try writer.write(localType: records, values: [.uint32(1), .bytes([0x63, 0x41, 0x0E])])
+    // Full distance seeds the accumulator just before its next 256 m rollover.
+    try writer.write(
+      localType: records,
+      values: [
+        .uint32(2), .bytes([0, 0, 0]), .uint16(1000), .uint32(51_000), .uint32(2000),
+      ])
+    try writer.write(localType: records, values: [.uint32(3), .invalid])
+    try writer.write(localType: records, values: [.uint32(4), .bytes([0xFF, 0x41, 0x01]), .uint16(4000)])
+    let summary = try FITActivityParser.parse(bytes: writer.finish())
+    #expect(summary.points.map(\.speedMps) == [3.54, 3.55, 2, nil, 4])
+    #expect(summary.points.map(\.distanceMeters) == [0, 14.25, 510, nil, 513.25])
+  }
 }

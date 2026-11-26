@@ -103,6 +103,7 @@ public enum FITActivityEncoder {
         session.sport?.rawValue != 255, session.subSport?.rawValue != 255,
         session.laps.count <= 0x1000 - lapIndex
       else { throw .invalidSession(sessionIndex) }
+      endTime = start
       let firstLapIndex = lapIndex
       var elapsed: UInt64 = 0
       var timer: UInt64 = 0
@@ -144,6 +145,7 @@ public enum FITActivityEncoder {
             .uint32(lap.elapsedMilliseconds), .uint32(lap.timerMilliseconds),
             lapDistance.map(Value.uint32) ?? .invalid, sport, subSport,
           ])
+        elapsed += UInt64(lap.startTime - endTime) * 1000
         endTime = lap.endTime
         elapsed += UInt64(lap.elapsedMilliseconds)
         timer += UInt64(lap.timerMilliseconds)

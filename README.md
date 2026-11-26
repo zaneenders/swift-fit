@@ -16,8 +16,8 @@ import Foundation
 import SwiftFit
 import SwiftFitActivity
 
-let bytes = Array(try Data(contentsOf: fitURL))
-let summary = try FITActivityParser.parse(bytes: bytes)
+let data = try Data(contentsOf: fitURL)
+let summary = FITActivityParser.parse(try FITFile(data: data))
 let laps = summary.laps
 let developerFields = summary.file.developerFieldDefinitions
 ```
@@ -35,7 +35,7 @@ let run = FITActivitySession(sport: .running, laps: [lap])
 let bytesToSave = try FITActivityEncoder.encode(sessions: [run])
 ```
 
-Pass one session per sport or transition and its laps in chronological order. Each record requires a timestamp and at least one measurement. Pass `localTimestamp` when the local wall-clock time at the end of the activity is known. The encoder emits start and stop events for continuous sessions. For paused sessions it writes the supplied timer duration and leaves the precise pause times unspecified.
+Pass one session per sport or transition and its laps in chronological order. Gaps between laps in the same session count toward elapsed time. Timer time is the sum of the measured lap timers. Each record requires a timestamp and at least one measurement. Pass `localTimestamp` when the local wall-clock time at the end of the activity is known. The encoder emits start and stop events for continuous sessions. For paused sessions it writes the supplied timer duration and leaves the precise pause times unspecified.
 
 ### Decode options
 
@@ -45,12 +45,24 @@ options.validateFileCRC = true
 options.validateHeaderCRC = true
 options.strictDefinitions = true
 
-let fit = try FITFile(bytes: bytes, options: options)
+let fit = try FITFile(data: data, options: options)
 ```
 
 By default, `fileCRCValid` and `headerCRCValid` report checksum status. Set the matching validation flags to throw on mismatches. `headerCRCValid` is `nil` for a 12-byte header or a zero header CRC.
 
 For a chained stream, use `FITFile.decodeChain(bytes:options:)`. It returns separate files with their own definitions, timestamps, developer IDs and checksums. Pass an individual `FITFile` to `FITActivityParser.parse(_:)` to inspect its activity data.
+
+Use `FITFile(span:options:)` or `FITFile.decodeChain(span:options:)` for a borrowed `Span<UInt8>`. Decoded messages own their field values. When a device records a numeric field with a partial element, SwiftFit preserves its declared base type and exposes the payload as individual `.byte` values in wire order.
+
+### Writing numeric arrays
+
+Pass one `.array` per field, with one scalar of the declared base type or `.invalid` per element. For example, two heart rate variability intervals occupy four bytes.
+
+```swift
+var writer = FITWriter()
+let hrv = try writer.define(globalMessageNumber: 78, fields: [(0, 4, .uint16)])
+try writer.write(localType: hrv, values: [.array([.uint16(800), .uint16(810)])])
+```
 
 ### Migrating existing callers
 
@@ -65,6 +77,7 @@ For a chained stream, use `FITFile.decodeChain(bytes:options:)`. It returns sepa
 - 12- and 14-byte headers with optional header CRC validation
 - Definition and data messages, including reuse of local numbers via `define(globalMessageNumber:localType:fields:developerFields:)`
 - Compressed timestamp headers (read and write)
+- Packed record speed and cumulative distance in activity summaries
 - Developer field payloads in definitions
 - `developer_data_id` (207) and `field_description` (206) message parsing
 - Little-endian architecture (read and write)
@@ -73,7 +86,7 @@ For a chained stream, use `FITFile.decodeChain(bytes:options:)`. It returns sepa
 ## Requirements
 
 - macOS 13+
-- Swift 6.3+
+- Swift 6.4+
 
 ## Development
 

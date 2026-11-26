@@ -115,17 +115,21 @@ public struct FITWriter: Sendable {
     }
 
     var timestamp: UInt32?
-    if let index = def.fields.firstIndex(where: { $0.number == FITField.timestamp }),
-      index < values.count, case .uint32(let value) = values[index], value != UInt32.max
-    {
-      timestamp = value
-    }
-
     var compressed = false
-    if useCompressedTimestamps, localType < 4, def.fields.count > 1,
-      let timestamp, let lastTimestamp, timestamp >= lastTimestamp
-    {
-      compressed = timestamp - lastTimestamp < 32
+    if let index = def.fields.firstIndex(where: { $0.number == FITField.timestamp }), index < values.count {
+      let first: Value?
+      if case .array(let elements) = values[index] { first = elements.first } else { first = values[index] }
+      switch first {
+      case .uint32(let time) where time != .max: timestamp = time
+      case .uint32z(let time) where time != 0: timestamp = time
+      default: break
+      }
+      if useCompressedTimestamps, localType < 4, def.fields.count > 1,
+        def.fields[index].baseType == .uint32, def.fields[index].size == 4,
+        let timestamp, let lastTimestamp, timestamp >= lastTimestamp
+      {
+        compressed = timestamp - lastTimestamp < 32
+      }
     }
     // A compressed header supplies the timestamp. Its payload must still match
     // every field in the active wire definition, including developer fields.
@@ -185,7 +189,25 @@ public struct FITWriter: Sendable {
     value: Value,
     for field: (number: UInt8, size: Int, baseType: BaseType)
   ) throws(FITWriterError) {
-    if case .invalid = value { return }
+    if case .array(let elements) = value {
+      let width = field.baseType.size
+      guard field.baseType != .string, field.baseType != .byte else {
+        throw .valueTypeMismatch(fieldNumber: field.number, expected: field.baseType)
+      }
+      guard elements.count == field.size / width else {
+        throw .valueSizeMismatch(fieldNumber: field.number, expected: field.size, actual: elements.count * width)
+      }
+      for element in elements {
+        try validateScalar(element, for: (field.number, width, field.baseType))
+      }
+      return
+    }
+    try validateScalar(value, for: field)
+  }
+
+  private func validateScalar(
+    _ value: Value, for field: (number: UInt8, size: Int, baseType: BaseType)
+  ) throws(FITWriterError) {
     let valueType: BaseType
     let encodedSize: Int
     let variableWidth: Bool
@@ -210,6 +232,7 @@ public struct FITWriter: Sendable {
       (valueType, encodedSize, variableWidth) = (.string, string.utf8.count + 1, true)
     case .bytes(let bytes):
       (valueType, encodedSize, variableWidth) = (.byte, bytes.count, true)
+    case .array: throw .valueTypeMismatch(fieldNumber: field.number, expected: field.baseType)
     case .invalid: return
     }
     guard valueType == field.baseType else {
@@ -277,6 +300,8 @@ public struct FITWriter: Sendable {
     case .uint8(let v): data.append(v)
     case .uint8z(let v): data.append(v)
     case .byte(let v): data.append(v)
+    case .array(let elements):
+      for element in elements { encodeValue(element, size: baseType.size, baseType: baseType) }
     case .bytes(let bytes):
       for i in 0..<size {
         data.append(i < bytes.count ? bytes[i] : 0xFF)

@@ -42,9 +42,12 @@ def download(base, name, destination):
 def reference_values(path):
     types = []
     records = []
+    event_data = []
 
     def message(number, fields):
         types.append(number)
+        if number == 21:
+            event_data.append(fields.get("data"))
         if number == 20:
             records.append([fields.get(key) for key in RECORD_FIELDS])
 
@@ -54,7 +57,7 @@ def reference_values(path):
                              expand_sub_fields=False, expand_components=False, merge_heart_rates=False)
     if errors:
         raise ValueError(f"{path.name}: {errors}")
-    return {"name": path.name, "types": types, "records": records}
+    return {"name": path.name, "types": types, "records": records, "eventData": event_data}
 
 
 def check_compressed_export(work):
@@ -102,6 +105,9 @@ def main():
                 download(base, name, work / name)
                 expected.append(reference_values(work / name))
         (work / "expected.json").write_text(json.dumps(expected))
+        # Garmin's Python SDK cannot read this fixture's compressed timestamp headers.
+        for name in ("compressed-speed-distance.fit", "compressed-speed-distance-records.csv"):
+            download(DEVICES, name, work / name)
         # This published Strava sample is 19 bytes shorter than its declared file size.
         download(DEVICES, "strava-android-app-201.10-b1218918.fit", work / "truncated.fit")
         subprocess.run(["swift", "test", "--filter", "GarminInteropTests"], cwd=ROOT, check=True,

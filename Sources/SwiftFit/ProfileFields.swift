@@ -52,6 +52,7 @@ public enum FITRecordField {
   public static let distance: UInt8 = 5
   public static let speed: UInt8 = 6
   public static let power: UInt8 = 7
+  public static let compressedSpeedDistance: UInt8 = 8
   public static let enhancedSpeed: UInt8 = 73
   public static let enhancedAltitude: UInt8 = 78
 }

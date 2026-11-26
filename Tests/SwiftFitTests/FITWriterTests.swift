@@ -315,4 +315,29 @@ import Testing
     #expect(fit.messages.count == 7200)
     #expect(fit.fileCRCValid == true)
   }
+
+  @Test func writesNumericArraysAndKeepsFailedWritesAtomic() throws {
+    var writer = FITWriter()
+    let description = try writer.define(
+      globalMessageNumber: FITGlobalMessage.fieldDescription, fields: [(0, 1, .uint8), (1, 1, .uint8), (2, 1, .uint8)])
+    try writer.write(localType: description, values: [.uint8(0), .uint8(1), .uint8(BaseType.sint16.rawValue)])
+    let hrv = try writer.define(
+      globalMessageNumber: 78, fields: [(0, 4, .uint16)],
+      developerFields: [(1, 4, 0, .sint16)])
+    let intervals = Value.array([.uint16(800), .uint16(810)])
+    #expect(throws: FITWriterError.valueSizeMismatch(fieldNumber: 0, expected: 4, actual: 2)) {
+      try writer.write(localType: hrv, values: [.array([.uint16(800)])])
+    }
+    for bad: Value in [.uint16(4), .array([.sint16(3)])] {
+      #expect(throws: FITWriterError.valueTypeMismatch(fieldNumber: 1, expected: .sint16)) {
+        try writer.write(localType: hrv, values: [intervals, .array([.sint16(-7), bad])])
+      }
+    }
+    try writer.write(localType: hrv, values: [intervals, .array([.sint16(-7), .invalid])])
+    let fit = try FITFile(bytes: writer.finish(), options: .init(validateFileCRC: true))
+    #expect(fit.messages.count == 2)
+    let record = try #require(fit.messages.last)
+    #expect(record.field(number: 0)?.values == [.uint16(800), .uint16(810)])
+    #expect(record.developerField(number: 1, developerDataIndex: 0)?.values == [.sint16(-7), .invalid])
+  }
 }

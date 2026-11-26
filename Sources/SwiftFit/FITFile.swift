@@ -54,7 +54,14 @@ public struct FITFile: Sendable {
     bytes: consuming [UInt8],
     options: FITDecodeOptions = FITDecodeOptions()
   ) throws(FITError) {
-    var decoder = FITDecoder(bytes: bytes, options: options)
+    self = try bytes.withUnsafeBufferPointer { buffer throws(FITError) in
+      try unsafe FITFile(span: buffer.span, options: options)
+    }
+  }
+
+  /// Decode directly from borrowed contiguous storage. The result owns its messages.
+  public init(span: borrowing Span<UInt8>, options: FITDecodeOptions = FITDecodeOptions()) throws(FITError) {
+    var decoder = FITDecoder(bytes: span, options: options)
     try self.init(decoder: &decoder)
     guard decoder.cursor == decoder.bytes.count else { throw .trailingData }
   }
@@ -63,13 +70,21 @@ public struct FITFile: Sendable {
   public static func decodeChain(
     bytes: [UInt8], options: FITDecodeOptions = FITDecodeOptions()
   ) throws(FITError) -> [FITFile] {
+    try bytes.withUnsafeBufferPointer { buffer throws(FITError) in
+      try unsafe decodeChain(span: buffer.span, options: options)
+    }
+  }
+
+  public static func decodeChain(
+    span: borrowing Span<UInt8>, options: FITDecodeOptions = FITDecodeOptions()
+  ) throws(FITError) -> [FITFile] {
     var offset = 0
     var files: [FITFile] = []
     repeat {
-      var decoder = FITDecoder(bytes: bytes, at: offset, options: options)
+      var decoder = FITDecoder(bytes: span, at: offset, options: options)
       files.append(try FITFile(decoder: &decoder))
       offset = decoder.cursor
-    } while offset < bytes.count
+    } while offset < span.count
     return files
   }
 
@@ -104,7 +119,7 @@ import Foundation
 extension FITFile {
   /// Decode a FIT file from `Data` when Foundation is available.
   public init(data: Data, options: FITDecodeOptions = FITDecodeOptions()) throws(FITError) {
-    try self.init(bytes: Array(data), options: options)
+    try self.init(span: data.span, options: options)
   }
 }
 #endif

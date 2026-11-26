@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import SwiftFit
@@ -101,5 +102,39 @@ import Testing
     #expect(record.uint8Field(number: 3) == nil)
     #expect(record.developerField(number: 3, developerDataIndex: 0)?.values == [.byte(17)])
     #expect(record.developerField(number: 3, developerDataIndex: 1)?.values == [.byte(42)])
+  }
+
+  @Test func decodesSubspansAndKeepsMisSizedFieldsInWireOrder() throws {
+    let payload: [UInt8] = [
+      0x40, 0, 1, 0, 21, 3, 3, 1, 0x86, 9, 3, 0x84, 10, 2, 0x84,
+      0, 0, 0x12, 0xFF, 0x34, 0xAB, 0xCD,
+    ]
+    let one = file(payload)
+    let framed = Data([99] + one + one + [99])
+    let span = framed.span.extracting(1..<(framed.count - 1))
+    let files = try FITFile.decodeChain(span: span, options: .init(validateFileCRC: true))
+    #expect(files.count == 2)
+    let fit = try FITFile(span: span.extracting(first: one.count))
+    let event = try #require(fit.messages.first)
+    #expect(event.field(number: 3)?.baseType == .uint32)
+    #expect(event.uint8Field(number: 3) == 0)
+    #expect(event.field(number: 9)?.values == [.byte(0x12), .byte(0xFF), .byte(0x34)])
+    #expect(event.uint16Field(number: 10) == 0xABCD)
+  }
+
+  @Test func byteFieldsUseAWholeFieldInvalidSentinel() throws {
+    var writer = FITWriter()
+    let id = try writer.define(
+      globalMessageNumber: FITGlobalMessage.developerDataID,
+      fields: [(3, 1, .uint8), (0, 16, .byte), (1, 16, .byte)])
+    let mixed = [UInt8(0xFF), 0x11] + Array(repeating: UInt8(0xFF), count: 14)
+    try writer.write(localType: id, values: [.uint8(0), .invalid, .bytes(mixed)])
+    let fit = try FITFile(bytes: writer.finish())
+    let message = try #require(fit.messages.first)
+    #expect(message.field(number: 0)?.values == [.invalid])
+    #expect(message.field(number: 1)?.values == mixed.map(Value.byte))
+    let developer = try #require(fit.developerDataIDs[0])
+    #expect(developer.developerId == nil)
+    #expect(developer.applicationId == mixed)
   }
 }

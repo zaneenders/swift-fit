@@ -74,6 +74,8 @@ public enum Value: Sendable, Equatable {
   case uint32z(UInt32)
   case byte(UInt8)
   case bytes([UInt8])
+  /// Write a numeric array as one field. Use a scalar or `.invalid` for each element.
+  case array([Value])
   case sint64(Int64)
   case uint64(UInt64)
   case uint64z(UInt64)

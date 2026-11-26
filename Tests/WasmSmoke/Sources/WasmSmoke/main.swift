@@ -32,7 +32,8 @@ func roundTripFieldName() -> Bool {
       globalMessageNumber: FITGlobalMessage.fieldDescription,
       fields: [(0, 1, .uint8), (1, 1, .uint8), (2, 1, .uint8), (3, name.utf8.count + 1, .string)])
     try writer.write(localType: description, values: [.uint8(0), .uint8(0), .uint8(2), .string(name)])
-    let file = try FITFile(bytes: writer.finish(), options: .init(validateFileCRC: true))
+    let bytes = try writer.finish()
+    let file = try FITFile(span: bytes.span, options: .init(validateFileCRC: true))
     let key = DeveloperFieldKey(developerDataIndex: 0, fieldDefinitionNumber: 0)
     return file.developerFieldDefinitions[key]?.fieldName.utf8.elementsEqual(name.utf8) == true
   } catch {

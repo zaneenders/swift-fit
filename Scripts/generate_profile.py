@@ -9,7 +9,7 @@ MESSAGES = {
     "file_id": ("fileID", "FITFileIDField", "type manufacturer time_created"),
     "session": ("session", "FITSessionField", "message_index timestamp start_time sport sub_sport total_elapsed_time total_timer_time total_distance first_lap_index num_laps"),
     "lap": ("lap", "FITLapField", "message_index timestamp start_time total_elapsed_time total_timer_time total_distance sport sub_sport"),
-    "record": ("record", "FITRecordField", "timestamp position_lat position_long altitude heart_rate cadence distance speed power enhanced_speed enhanced_altitude"),
+    "record": ("record", "FITRecordField", "timestamp position_lat position_long altitude heart_rate cadence distance speed power compressed_speed_distance enhanced_speed enhanced_altitude"),
     "event": ("event", "FITEventField", "timestamp event event_type"),
     "activity": ("activity", "FITActivityField", "timestamp total_timer_time num_sessions local_timestamp"),
     "field_description": ("fieldDescription", "FITFieldDescriptionField", "developer_data_index field_definition_number fit_base_type_id field_name units"),

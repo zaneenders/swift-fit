@@ -12,15 +12,25 @@ enum FITCRC {
   static func compute(_ bytes: some Sequence<UInt8>) -> UInt16 {
     var crc: UInt16 = 0
     for byte in bytes {
-      var temporary = nibbleTable[Int(crc & 0x0F)]
-      crc = (crc >> 4) & 0x0FFF
-      crc ^= temporary ^ nibbleTable[Int(byte & 0x0F)]
-
-      temporary = nibbleTable[Int(crc & 0x0F)]
-      crc = (crc >> 4) & 0x0FFF
-      crc ^= temporary ^ nibbleTable[Int((byte >> 4) & 0x0F)]
+      update(&crc, with: byte)
     }
     return crc
+  }
+
+  static func compute(_ bytes: borrowing Span<UInt8>) -> UInt16 {
+    var crc: UInt16 = 0
+    for i in bytes.indices { update(&crc, with: bytes[i]) }
+    return crc
+  }
+
+  private static func update(_ crc: inout UInt16, with byte: UInt8) {
+    var temporary = nibbleTable[Int(crc & 0x0F)]
+    crc = (crc >> 4) & 0x0FFF
+    crc ^= temporary ^ nibbleTable[Int(byte & 0x0F)]
+
+    temporary = nibbleTable[Int(crc & 0x0F)]
+    crc = (crc >> 4) & 0x0FFF
+    crc ^= temporary ^ nibbleTable[Int((byte >> 4) & 0x0F)]
   }
 }
 
@@ -29,8 +39,8 @@ extension FITDecoder {
   mutating func readFileCRC() throws(FITError) {
     let crcStart = cursor
     limit = bytes.count
-    fileCRC = try _readU16(false)
-    fileCRCComputed = FITCRC.compute(bytes[fileStart..<crcStart])
+    fileCRC = try readInteger(UInt16.self)
+    fileCRCComputed = FITCRC.compute(bytes.extracting(fileStart..<crcStart))
     fileCRCValid = (fileCRCComputed == fileCRC)
     // Mismatch is not fatal: some producers (e.g. Apple Watch) write
     // non-standard CRCs while the message structure is otherwise valid.

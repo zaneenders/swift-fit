@@ -113,4 +113,25 @@ extension FITActivityEncoderTests {
       }
     }
   }
+
+  @Test func countsOnlyWithinSessionGapsAsElapsedTime() throws {
+    var first = lap(start: 100, points: [point(100)])
+    first.elapsedMilliseconds = 2250
+    let sessions = [
+      FITActivitySession(laps: [first, lap(start: 162, points: [point(163)])]),
+      FITActivitySession(laps: [lap(start: 200, points: [point(200)])]),
+    ]
+    let summary = try FITActivityParser.parse(bytes: FITActivityEncoder.encode(sessions: sessions))
+    #expect(summary.laps.map { $0.uint32Field(number: FITLapField.totalElapsedTime) } == [2250, 2000, 2000])
+    #expect(summary.sessions.map { $0.uint32Field(number: FITSessionField.totalElapsedTime) } == [64_250, 2000])
+    #expect(summary.sessions.map { $0.uint32Field(number: FITSessionField.totalTimerTime) } == [4000, 2000])
+    #expect(summary.file.messages.last?.uint32Field(number: FITActivityField.totalTimerTime) == 6000)
+  }
+
+  @Test func rejectsSessionElapsedTimeOverflowAcrossGap() {
+    let session = FITActivitySession(laps: [
+      lap(start: 0, points: [point(0)]), lap(start: 5_000_000, points: []),
+    ])
+    #expect(throws: FITWriterError.invalidSession(0)) { try FITActivityEncoder.encode(sessions: [session]) }
+  }
 }

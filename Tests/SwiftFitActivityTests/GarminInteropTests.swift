@@ -9,6 +9,28 @@ struct GarminInteropTests {
     let name: String
     let types: [UInt16]
     let records: [[Int64?]]
+    let eventData: [UInt32?]
+  }
+
+  @Test func matchesPackedRideReference() throws {
+    let path = try #require(ProcessInfo.processInfo.environment["SWIFTFIT_INTEROP_DIR"])
+    let root = URL(fileURLWithPath: path)
+    let ride = try Data(contentsOf: root.appendingPathComponent("compressed-speed-distance.fit"))
+    let points = FITActivityParser.parse(try FITFile(data: ride)).points.filter {
+      $0.speedMps != nil || $0.distanceMeters != nil
+    }
+    let csv = try String(
+      contentsOf: root.appendingPathComponent("compressed-speed-distance-records.csv"),
+      encoding: .utf8)
+    let rows = csv.split(whereSeparator: \.isNewline).dropFirst()
+    #expect(points.count == rows.count)
+    for (point, row) in zip(points, rows) {
+      let columns = row.split(separator: ",")
+      try #require(columns.count == 5)
+      #expect(point.timestamp == UInt32(columns[0]))
+      #expect(point.speedMps == Double(columns[2]))
+      #expect(point.distanceMeters == Double(columns[3]))
+    }
   }
 
   @Test func matchesGarminSDK() throws {
@@ -22,6 +44,12 @@ struct GarminInteropTests {
       let messages = files.flatMap(\.messages)
       let types = messages.map(\.globalMessageNumber)
       #expect(types.elementsEqual(expected.types), "message sequence: \(expected.name)")
+      let events = messages.filter { $0.globalMessageNumber == FITGlobalMessage.event }
+      let eventData = events.map { event in
+        event.uint32Field(number: 3) ?? event.uint16Field(number: 3).map(UInt32.init)
+          ?? event.uint8Field(number: 3).map(UInt32.init)
+      }
+      #expect(eventData == expected.eventData, "event data: \(expected.name)")
       let records = messages.filter { $0.globalMessageNumber == FITGlobalMessage.record }
       #expect(records.count == expected.records.count)
       for (index, pair) in zip(records, expected.records).enumerated() {

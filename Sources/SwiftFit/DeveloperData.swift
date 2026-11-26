@@ -94,7 +94,9 @@ enum DeveloperDataParser {
 
 extension Message {
   fileprivate func byteArrayField(number: UInt8) -> [UInt8]? {
-    guard let field = field(number: number) else { return nil }
+    guard let field = field(number: number), field.values.contains(where: { $0 != .invalid }) else {
+      return nil
+    }
     return field.values.compactMap { value in
       switch value {
       case .byte(let byte): byte
