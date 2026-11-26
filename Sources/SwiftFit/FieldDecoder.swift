@@ -84,6 +84,6 @@ func decodeFITStrings(
   if start < limit {
     strings.append(String(decoding: bytes[start..<limit], as: UTF8.self))
   }
-  while strings.last == "" { strings.removeLast() }
+  while strings.last?.isEmpty == true { strings.removeLast() }
   return strings
 }

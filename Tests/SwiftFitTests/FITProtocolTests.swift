@@ -32,7 +32,7 @@ import Testing
     #expect(fit.messages[2].uint32Field(number: FITField.timestamp) == baseTimestamp &+ 7)
   }
 
-  @Test func writerDoesNotCompressWhenTimestampIsNotLast() throws {
+  @Test func writerRedefinesLocalTypeToExcludeTimestamp() throws {
     var writer = FITWriter()
     writer.useCompressedTimestamps = true
     let recordLocal = try writer.define(
@@ -46,10 +46,12 @@ import Testing
     try writer.write(localType: recordLocal, values: [.uint32(baseTimestamp), .uint8(10)])
     try writer.write(localType: recordLocal, values: [.uint32(baseTimestamp + 1), .uint8(11)])
 
-    let bytes = writer.finish()
+    let bytes = try writer.finish()
     // Definition is 12 bytes and the first normal record is 6 bytes after the
-    // 14-byte header. The second record must also have a normal header.
-    #expect(bytes[32] == recordLocal)
+    // 14-byte header. A new definition omits the timestamp before the compressed record.
+    #expect(bytes[32] == 0x40 | recordLocal)
+    #expect(bytes[37] == 1)
+    #expect(bytes[41] & 0x80 != 0)
     let fit = try FITFile(bytes: bytes)
     #expect(fit.messages.count == 2)
     #expect(fit.messages[1].uint32Field(number: FITField.timestamp) == baseTimestamp + 1)
@@ -108,7 +110,7 @@ import Testing
     try writer.write(localType: recordLocal, values: [.uint8(1), .uint32(timestamp)])
     try writer.write(localType: recordLocal, values: [.uint8(2), .uint32(timestamp + 32)])
 
-    let bytes = writer.finish()
+    let bytes = try writer.finish()
     #expect(bytes[32] == recordLocal)
     let fit = try FITFile(bytes: bytes)
     #expect(fit.messages[1].uint32Field(number: FITField.timestamp) == timestamp + 32)
@@ -125,7 +127,7 @@ import Testing
     try writer.write(localType: recordLocal, values: [.uint8(1), .uint32(timestamp)])
     try writer.write(localType: recordLocal, values: [.uint8(2), .uint32(timestamp - 1)])
 
-    let bytes = writer.finish()
+    let bytes = try writer.finish()
     #expect(bytes[32] == recordLocal)
     let fit = try FITFile(bytes: bytes)
     #expect(fit.messages[1].uint32Field(number: FITField.timestamp) == timestamp - 1)
@@ -234,25 +236,25 @@ import Testing
       globalMessageNumber: FITGlobalMessage.developerDataID,
       fields: [
         (FITDeveloperDataIDField.developerDataIndex, 1, .uint8),
-        (FITDeveloperDataIDField.developerId, 1, .uint8),
+        (FITDeveloperDataIDField.developerId, 2, .byte),
         (FITDeveloperDataIDField.applicationId, 4, .byte),
       ])
     try writer.write(
       localType: developerIDLocal,
       values: [
         .uint8(1),
-        .uint8(42),
+        .bytes([42, 43]),
         .bytes([0x01, 0xFF, 0x03, 0x04]),
       ])
 
     let developerDefinitionLocal = try writer.define(
-      globalMessageNumber: FITGlobalMessage.developerDataDefinition,
+      globalMessageNumber: FITGlobalMessage.fieldDescription,
       fields: [
-        (FITDeveloperDataDefinitionField.developerDataIndex, 1, .uint8),
-        (FITDeveloperDataDefinitionField.fieldDefinitionNumber, 1, .uint8),
-        (FITDeveloperDataDefinitionField.fitBaseTypeId, 1, .uint8),
-        (FITDeveloperDataDefinitionField.fieldName, 8, .string),
-        (FITDeveloperDataDefinitionField.units, 6, .string),
+        (FITFieldDescriptionField.developerDataIndex, 1, .uint8),
+        (FITFieldDescriptionField.fieldDefinitionNumber, 1, .uint8),
+        (FITFieldDescriptionField.fitBaseTypeId, 1, .uint8),
+        (FITFieldDescriptionField.fieldName, 8, .string),
+        (FITFieldDescriptionField.units, 6, .string),
       ])
     try writer.write(
       localType: developerDefinitionLocal,
@@ -266,7 +268,7 @@ import Testing
 
     let fit = try FITFile(data: writer.finishData())
     let developerID = try #require(fit.developerDataIDs[1])
-    #expect(developerID.developerId == 42)
+    #expect(developerID.developerId == [42, 43])
     #expect(developerID.applicationId == [0x01, 0xFF, 0x03, 0x04])
 
     let key = DeveloperFieldKey(developerDataIndex: 1, fieldDefinitionNumber: 0)

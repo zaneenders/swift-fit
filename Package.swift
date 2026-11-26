@@ -36,7 +36,7 @@ let package = Package(
     ),
     .executableTarget(
       name: "SwiftFitGenerate",
-      dependencies: ["SwiftFit"],
+      dependencies: ["SwiftFit", "SwiftFitActivity"],
     ),
     .target(
       name: "SwiftFitActivity",

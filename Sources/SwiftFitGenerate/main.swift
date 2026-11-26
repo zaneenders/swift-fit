@@ -1,5 +1,6 @@
 import Foundation
 import SwiftFit
+import SwiftFitActivity
 
 // MARK: - Route generation
 
@@ -35,16 +36,6 @@ func generateRoute(pointCount: Int, durationSeconds: Double) -> [(Double, Double
   return points
 }
 
-// MARK: - Coordinate helpers
-
-func degreesToSemicircles(_ degrees: Double) -> Int32 {
-  Int32((degrees * (Double(1 << 31) / 180.0)).rounded())
-}
-
-func altitudeToFit(_ meters: Double) -> UInt16 {
-  UInt16(((meters + 500.0) * 5.0).rounded())
-}
-
 // MARK: - Main
 
 let pointCount = 7200
@@ -53,7 +44,6 @@ let durationSeconds: Double = 2 * 60 * 60  // 2 hours → ~1 point per second
 print("Generating \(pointCount) points over \(Int(durationSeconds / 3600)) hours...")
 let route = generateRoute(pointCount: pointCount, durationSeconds: durationSeconds)
 
-let fitEpochOffset: UInt32 = 631_065_600
 let startTime = Date(timeIntervalSince1970: 1_751_101_200)  // 2025-06-28 09:00 UTC
 let timeInterval = durationSeconds / Double(max(pointCount - 1, 1))
 
@@ -62,40 +52,8 @@ func fitTimestamp(_ date: Date) -> UInt32 {
 }
 
 print("Building FIT file with SwiftFit...")
-var writer = FITWriter()
-
-// -- file_id (global message #0) --
-let fileIdLocal = try writer.define(
-  globalMessageNumber: 0,
-  fields: [
-    (0, 1, .enumType),  // type
-    (1, 2, .uint16),  // manufacturer
-    (2, 2, .uint16),  // product
-    (3, 4, .uint32),  // serial_number
-    (4, 4, .uint32),  // time_created
-  ])
-try writer.write(
-  localType: fileIdLocal,
-  values: [
-    .enumType(4),  // type = activity
-    .uint16(1),  // manufacturer = Garmin
-    .uint16(0),  // product
-    .uint32(123_456_789),  // serial number
-    .uint32(fitTimestamp(startTime)),
-  ])
-
-// -- record (global message #20) --
-let recordLocal = try writer.define(
-  globalMessageNumber: 20,
-  fields: [
-    (253, 4, .uint32),  // timestamp
-    (0, 4, .sint32),  // position_lat
-    (1, 4, .sint32),  // position_long
-    (2, 2, .uint16),  // altitude
-    (3, 1, .uint8),  // heart_rate
-    (6, 2, .uint16),  // speed
-  ])
-
+var track: [FITTrackPoint] = []
+track.reserveCapacity(pointCount)
 for i in 0..<pointCount {
   let (lat, lon, alt) = route[i]
   let ts = fitTimestamp(startTime.addingTimeInterval(Double(i) * timeInterval))
@@ -112,32 +70,31 @@ for i in 0..<pointCount {
     + 0.5 * sin(Double(i) / Double(pointCount) * 12.0 * .pi)
   let speedMps = max(1.5, min(5.5, baseSpeed + speedVariation))
 
-  try writer.write(
-    localType: recordLocal,
-    values: [
-      .uint32(ts),
-      .sint32(degreesToSemicircles(lat)),
-      .sint32(degreesToSemicircles(lon)),
-      .uint16(altitudeToFit(alt)),
-      .uint8(hr),
-      .uint16(UInt16((speedMps * 1000).rounded())),
-    ])
+  track.append(
+    FITTrackPoint(
+      lat: lat, lon: lon, altitudeMeters: alt, heartRate: hr,
+      speedMps: speedMps, distanceMeters: nil, timestamp: ts))
 }
 
-let fitData = writer.finishData()
+let start = fitTimestamp(startTime)
+let duration = UInt32(durationSeconds * 1000)
+let lap = FITActivityLap(
+  startTime: start, endTime: start + UInt32(durationSeconds),
+  elapsedMilliseconds: duration, timerMilliseconds: duration, points: track)
+let fitData = Data(try FITActivityEncoder.encode(sessions: [FITActivitySession(sport: .running, laps: [lap])]))
 
 // Write to file in the project root
-let outputURL = URL(fileURLWithPath: #filePath)
+let defaultOutputURL = URL(fileURLWithPath: #filePath)
   .deletingLastPathComponent()  // SwiftFitGenerate/
   .deletingLastPathComponent()  // Sources/
   .deletingLastPathComponent()  // project root
   .appendingPathComponent("central_park_loop_1s.fit")
 
+let outputURL = CommandLine.arguments.dropFirst().first.map { URL(fileURLWithPath: $0) } ?? defaultOutputURL
 try fitData.write(to: outputURL)
 
 print("✅ Written: \(outputURL.path)")
 print("   Size: \(fitData.count) bytes")
-print("   Messages: 1 file_id + \(pointCount) records = \(pointCount + 1) total")
 print("   Duration: \(Int(durationSeconds / 60)) minutes")
 print("   Route: Central Park, NYC  (\(route.first!.0), \(route.first!.1)) → (\(route.last!.0), \(route.last!.1))")
 

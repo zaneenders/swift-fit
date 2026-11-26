@@ -21,6 +21,13 @@ jobs:
       - name: Run tests with coverage
         run: swift test --enable-code-coverage
 
+      - name: Compare with Garmin's reference SDKs
+        run: |
+          python3 -m venv "$RUNNER_TEMP/fit-reference"
+          "$RUNNER_TEMP/fit-reference/bin/pip" install garmin-fit-sdk==21.222.0
+          "$RUNNER_TEMP/fit-reference/bin/python" Scripts/generate_profile.py --check
+          "$RUNNER_TEMP/fit-reference/bin/python" Scripts/test_interop.py
+
   wasm:
     name: Embedded WebAssembly build
     runs-on: ubuntu-24.04
@@ -38,3 +45,8 @@ jobs:
         run: |
           swift build -c release --swift-sdk swift-6.3.3-RELEASE_wasm-embedded --target SwiftFit
           swift build -c release --swift-sdk swift-6.3.3-RELEASE_wasm-embedded --target SwiftFitActivity
+      - name: Link and run the Embedded WASI consumer
+        run: |
+          args=(--package-path Tests/WasmSmoke -c release --swift-sdk swift-6.3.3-RELEASE_wasm-embedded)
+          swift build "${args[@]}"
+          node Tests/WasmSmoke/run.mjs "$(swift build "${args[@]}" --show-bin-path)/WasmSmoke.wasm"

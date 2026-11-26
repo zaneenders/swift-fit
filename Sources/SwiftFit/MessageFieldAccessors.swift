@@ -1,7 +1,11 @@
 extension Message {
-  /// Returns the field with the given definition number, if present.
+  /// Returns the native field with the given definition number, if present.
   public func field(number: UInt8) -> Field? {
-    fields.first { $0.fieldDefinitionNumber == number }
+    fields.first { $0.developerDataIndex == nil && $0.fieldDefinitionNumber == number }
+  }
+
+  public func developerField(number: UInt8, developerDataIndex: UInt8) -> Field? {
+    fields.first { $0.developerDataIndex == developerDataIndex && $0.fieldDefinitionNumber == number }
   }
 
   /// Returns the first decoded value for the given field number.
@@ -45,26 +49,9 @@ extension Message {
     uint8Field(number: number)
   }
 
+  /// Returns the first UTF-8 string as recorded, including any whitespace.
   public func stringField(number: UInt8) -> String? {
-    guard let value = firstValue(number: number) else { return nil }
-    if case .string(let text) = value {
-      let trimmed = Self.trimWhitespace(text)
-      return trimmed.isEmpty ? nil : trimmed
-    }
-    return nil
-  }
-
-  private static func trimWhitespace(_ text: String) -> String {
-    var start = text.startIndex
-    var end = text.endIndex
-    while start < end, text[start].isWhitespace {
-      start = text.index(after: start)
-    }
-    while end > start {
-      let prior = text.index(before: end)
-      if !text[prior].isWhitespace { break }
-      end = prior
-    }
-    return String(text[start..<end])
+    guard case .string(let text) = firstValue(number: number) else { return nil }
+    return text
   }
 }

@@ -161,8 +161,7 @@ import Testing
   }
 
   @Test func customHeaderVersions() throws {
-    var w = FITWriter()
-    w.protocolVersion = 0x20
+    var w = FITWriter(protocolVersion: .v2)
     w.profileVersion = 1234
     try w.define(globalMessageNumber: 0, fields: [(0, 1, .uint8)])
     try w.write(localType: 0, values: [.uint8(1)])
@@ -172,14 +171,13 @@ import Testing
   }
 
   @Test func developerFields() throws {
-    var w = FITWriter()
-    w.protocolVersion = 0x20
+    var w = FITWriter(protocolVersion: .v2)
     let description = try w.define(
-      globalMessageNumber: FITGlobalMessage.developerDataDefinition,
+      globalMessageNumber: FITGlobalMessage.fieldDescription,
       fields: [
-        (FITDeveloperDataDefinitionField.developerDataIndex, 1, .uint8),
-        (FITDeveloperDataDefinitionField.fieldDefinitionNumber, 1, .uint8),
-        (FITDeveloperDataDefinitionField.fitBaseTypeId, 1, .uint8),
+        (FITFieldDescriptionField.developerDataIndex, 1, .uint8),
+        (FITFieldDescriptionField.fieldDefinitionNumber, 1, .uint8),
+        (FITFieldDescriptionField.fitBaseTypeId, 1, .uint8),
       ])
     try w.write(
       localType: description,
@@ -199,8 +197,8 @@ import Testing
   }
 
   @Test func developerFieldsRequireProtocol2() {
-    var writer = FITWriter()
-    #expect(throws: FITWriterError.developerDataRequiresProtocol2) {
+    var writer = FITWriter(protocolVersion: .v1)
+    #expect(throws: FITWriterError.requiresProtocol2) {
       try writer.define(
         globalMessageNumber: 99,
         developerFields: [(0, 4, 7, .float32)])
@@ -285,7 +283,7 @@ import Testing
     var w = FITWriter()
     _ = try w.define(globalMessageNumber: 0, fields: [(0, 1, .uint8)])
     try w.write(localType: 0, values: [.uint8(0)])
-    let data = w.finishData()
+    let data = try w.finishData()
     let fit = try FITFile(data: data)
     #expect(fit.fileCRCValid == true)
   }
@@ -309,7 +307,7 @@ import Testing
           .sint32(0),
         ])
     }
-    let data = w.finishData()
+    let data = try w.finishData()
     #expect(data.count > 1000)
     #expect(data.count < 200_000)
 

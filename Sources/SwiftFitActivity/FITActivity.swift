@@ -28,23 +28,32 @@ public struct FITTrackPoint: Sendable {
   }
 }
 
-/// Decoded activity file messages: record points and session metadata.
+/// A projection of an activity. The decoded file retains every message and developer field.
 public struct FITActivitySummary: Sendable {
+  public let file: FITFile
   public let points: [FITTrackPoint]
-  public let sport: FITSport?
-  public let subSport: FITSubSport?
-  public let sessionDistanceMeters: Double?
+  public let sessions: [Message]
+  public let laps: [Message]
 
-  public init(
-    points: [FITTrackPoint],
-    sport: FITSport?,
-    subSport: FITSubSport?,
-    sessionDistanceMeters: Double?
-  ) {
-    self.points = points
-    self.sport = sport
-    self.subSport = subSport
-    self.sessionDistanceMeters = sessionDistanceMeters
+  /// A single sport is meaningful only for a single-session summary.
+  public var sport: FITSport? {
+    guard sessions.count == 1 else { return nil }
+    return sessions[0].enumField(number: FITSessionField.sport).map(FITSport.init(rawValue:))
+  }
+
+  public var subSport: FITSubSport? {
+    guard sessions.count == 1 else { return nil }
+    return sessions[0].enumField(number: FITSessionField.subSport).map(FITSubSport.init(rawValue:))
+  }
+
+  public var sessionDistanceMeters: Double? {
+    guard !sessions.isEmpty else { return nil }
+    var meters = 0.0
+    for session in sessions {
+      guard let raw = session.uint32Field(number: FITSessionField.totalDistance) else { return nil }
+      meters += Double(raw) / 100.0
+    }
+    return meters
   }
 }
 
@@ -55,7 +64,10 @@ public enum FITActivityParser {
     bytes: [UInt8],
     options: FITDecodeOptions = FITDecodeOptions()
   ) throws(FITError) -> FITActivitySummary {
-    let fit = try FITFile(bytes: bytes, options: options)
+    parse(try FITFile(bytes: bytes, options: options))
+  }
+
+  public static func parse(_ fit: FITFile) -> FITActivitySummary {
     var points: [FITTrackPoint] = []
     points.reserveCapacity(fit.messages.count / 4)
 
@@ -64,47 +76,24 @@ public enum FITActivityParser {
       points.append(point)
     }
 
-    let session = fit.messages.first { $0.globalMessageNumber == FITGlobalMessage.session }
-    let sport = session.flatMap { message in
-      message.enumField(number: FITSessionField.sport).flatMap(FITSport.init(rawValue:))
-    }
-    let subSport = session.flatMap { message in
-      message.enumField(number: FITSessionField.subSport).flatMap(FITSubSport.init(rawValue:))
-    }
-    let sessionDistanceMeters = session.flatMap(sessionDistanceMeters(from:))
-
     return FITActivitySummary(
-      points: points,
-      sport: sport,
-      subSport: subSport,
-      sessionDistanceMeters: sessionDistanceMeters
-    )
+      file: fit, points: points,
+      sessions: fit.messages.filter { $0.globalMessageNumber == FITGlobalMessage.session },
+      laps: fit.messages.filter { $0.globalMessageNumber == FITGlobalMessage.lap })
   }
 
   private static func recordPoint(from message: Message) -> FITTrackPoint? {
     let timestamp = message.uint32Field(number: FITRecordField.timestamp)
 
-    let latLon: (lat: Double, lon: Double)?
-    if let lat = message.sint32Field(number: FITRecordField.positionLat),
-      let lon = message.sint32Field(number: FITRecordField.positionLong)
-    {
-      let latDegrees = Double(lat) * semicircleScale
-      let lonDegrees = Double(lon) * semicircleScale
-      if latDegrees.isFinite, lonDegrees.isFinite, abs(latDegrees) <= 90, abs(lonDegrees) <= 180 {
-        latLon = (latDegrees, lonDegrees)
-      } else {
-        latLon = nil
-      }
-    } else {
-      latLon = nil
+    let latitude = message.sint32Field(number: FITRecordField.positionLat).flatMap { raw -> Double? in
+      let degrees = Double(raw) * semicircleScale
+      return abs(degrees) <= 90 ? degrees : nil
     }
-
-    let altitude: Double?
-    if let raw = message.uint16Field(number: FITRecordField.altitude), raw != 0xFFFF {
-      altitude = (Double(raw) / 5.0) - 500.0
-    } else {
-      altitude = nil
-    }
+    let longitude = message.sint32Field(number: FITRecordField.positionLong).map { Double($0) * semicircleScale }
+    let rawAltitude =
+      message.uint32Field(number: FITRecordField.enhancedAltitude)
+      ?? message.uint16Field(number: FITRecordField.altitude).map(UInt32.init)
+    let altitude = rawAltitude.map { Double($0) / 5 - 500 }
 
     let heartRate = message.uint8Field(number: FITRecordField.heartRate)
 
@@ -124,16 +113,17 @@ public enum FITActivityParser {
       distanceMeters = nil
     }
 
-    guard latLon != nil
-      || timestamp != nil
-      || heartRate != nil
-      || speedMps != nil
-      || distanceMeters != nil
+    guard
+      latitude != nil || longitude != nil || altitude != nil
+        || timestamp != nil
+        || heartRate != nil
+        || speedMps != nil
+        || distanceMeters != nil
     else { return nil }
 
     return FITTrackPoint(
-      lat: latLon?.lat,
-      lon: latLon?.lon,
+      lat: latitude,
+      lon: longitude,
       altitudeMeters: altitude,
       heartRate: heartRate,
       speedMps: speedMps,
@@ -142,8 +132,4 @@ public enum FITActivityParser {
     )
   }
 
-  private static func sessionDistanceMeters(from message: Message) -> Double? {
-    guard let raw = message.uint32Field(number: FITSessionField.totalDistance) else { return nil }
-    return Double(raw) / 100.0
-  }
 }

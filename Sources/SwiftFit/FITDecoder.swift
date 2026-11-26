@@ -9,7 +9,9 @@ struct FITDecoder: ~Copyable {
   /// the buffer directly; the decoder borrows from it.
   let bytes: [UInt8]
   let options: FITDecodeOptions
-  var cursor: Int = 0
+  let fileStart: Int
+  var cursor: Int
+  var limit: Int
 
   var header: Header = .init(
     headerSize: 0, protocolVersion: 0,
@@ -19,17 +21,20 @@ struct FITDecoder: ~Copyable {
   var fileCRCComputed: UInt16 = 0
   var fileCRCValid: Bool = false
   var headerCRCComputed: UInt16 = 0
-  var headerCRCValid: Bool = false
+  var headerCRCValid: Bool?
 
   /// Active definition messages keyed by local message type (0–15).
   var definitions: [UInt8: DefinitionMessage] = [:]
   /// Developer field types declared by field_description messages already read.
   var developerFieldBaseTypes: [DeveloperFieldKey: BaseType] = [:]
   /// Last full timestamp used to expand compressed timestamp headers.
-  var lastTimestamp: UInt32 = 0
+  var lastTimestamp: UInt32?
 
   /// Create a decoder that takes ownership of `bytes`.
-  init(bytes: consuming [UInt8], options: FITDecodeOptions = FITDecodeOptions()) {
+  init(bytes: consuming [UInt8], at start: Int = 0, options: FITDecodeOptions = FITDecodeOptions()) {
+    self.fileStart = start
+    self.cursor = start
+    self.limit = bytes.count
     self.bytes = bytes
     self.options = options
   }
@@ -39,7 +44,7 @@ struct FITDecoder: ~Copyable {
   /// Advance cursor and return the byte at the new position.
   @inline(__always)
   mutating func _readU8Advance() throws(FITError) -> UInt8 {
-    guard cursor < bytes.count else { throw FITError.truncated }
+    guard cursor < limit else { throw FITError.truncated }
     let b = bytes[cursor]
     cursor &+= 1
     return b
@@ -52,7 +57,7 @@ struct FITDecoder: ~Copyable {
     _ type: T.Type
   ) throws(FITError) -> T {
     let n = MemoryLayout<T>.size
-    guard cursor &+ n <= bytes.count else { throw FITError.truncated }
+    guard n <= limit - cursor else { throw FITError.truncated }
     var value: T = 0
     for index in 0..<n {
       value |= T(bytes[cursor &+ index]) << T(index &* 8)
@@ -68,7 +73,7 @@ struct FITDecoder: ~Copyable {
     _ type: T.Type
   ) throws(FITError) -> T {
     let n = MemoryLayout<T>.size
-    guard cursor &+ n <= bytes.count else { throw FITError.truncated }
+    guard n <= limit - cursor else { throw FITError.truncated }
     var v: T = 0
     for i in cursor..<(cursor &+ n) {
       v = (v << 8) | T(bytes[i])
@@ -89,10 +94,9 @@ struct FITDecoder: ~Copyable {
   // MARK: - Header
 
   mutating func readFileHeader() throws(FITError) {
-    guard bytes.count >= 12 else { throw FITError.truncated }
-    let headerSize = bytes[0]
+    guard bytes.count - cursor >= 12 else { throw FITError.truncated }
+    let headerSize = bytes[cursor]
     guard headerSize == 12 || headerSize == 14 else { throw FITError.truncated }
-    cursor = 0
     let size = try _readU8Advance()
     let proto = try _readU8Advance()
     let profile = try _readU16(false)
@@ -109,14 +113,14 @@ struct FITDecoder: ~Copyable {
       headerSize: size, protocolVersion: proto,
       profileVersion: profile, dataSize: dataSize,
       signature: signature, storedCRC: storedCRC)
-    _ = proto
+    guard proto >> 4 <= 2 else { throw .unsupportedProtocolVersion(proto) }
 
     if size >= 14 {
-      headerCRCComputed = FITCRC.compute(bytes[0..<12])
-      headerCRCValid = storedCRC == headerCRCComputed
+      headerCRCComputed = FITCRC.compute(bytes[fileStart..<(fileStart + 12)])
+      headerCRCValid = storedCRC == 0 ? nil : storedCRC == headerCRCComputed
     } else {
       headerCRCComputed = 0
-      headerCRCValid = false
+      headerCRCValid = nil
     }
   }
 
@@ -124,9 +128,11 @@ struct FITDecoder: ~Copyable {
 
   mutating func readMessages() throws(FITError) -> [Message] {
     var messages: [Message] = []
-    let end = cursor &+ Int(header.dataSize)
-    guard end <= bytes.count else { throw FITError.truncated }
-    while cursor < end {
+    guard let size = Int(exactly: header.dataSize), size <= bytes.count - cursor else {
+      throw FITError.truncated
+    }
+    limit = cursor + size
+    while cursor < limit {
       let recordHeader = try _readU8Advance()
       let isCompressed = (recordHeader & 0x80) != 0
       if isCompressed {
@@ -134,7 +140,7 @@ struct FITDecoder: ~Copyable {
         //   bits 6–5:     local mesg type (0–3)
         //   bits 4–0:     time offset
         let localMesgType = (recordHeader >> 5) & 0x03
-        guard let def = definitions[localMesgType] else {
+        guard let def = definitions[localMesgType], let lastTimestamp else {
           throw FITError.invalidRecordHeader(recordHeader)
         }
         let timeOffset = UInt32(recordHeader & 0x1F)
@@ -146,7 +152,7 @@ struct FITDecoder: ~Copyable {
           def,
           compressedTimestamp: compressedTimestamp)
         updateDeveloperFieldBaseType(from: message)
-        lastTimestamp = compressedTimestamp
+        self.lastTimestamp = message.uint32Field(number: FITField.timestamp) ?? compressedTimestamp
         messages.append(message)
       } else {
         // Normal header (bit 7 = 0).
@@ -199,9 +205,9 @@ struct FITDecoder: ~Copyable {
       fields.append(
         FieldDefinition(
           fieldDefinitionNumber: num,
-          size: size, baseType: baseType, developerDataIndex: nil))
+          size: size, baseType: baseType))
     }
-    var devFields: [FieldDefinition] = []
+    var devFields: [DeveloperFieldReference] = []
     if hasDevData {
       let nDev = try _readU8Advance()
       for _ in 0..<nDev {
@@ -211,11 +217,7 @@ struct FITDecoder: ~Copyable {
         let key = DeveloperFieldKey(
           developerDataIndex: developerDataIndex,
           fieldDefinitionNumber: num)
-        let baseType = developerFieldBaseTypes[key] ?? .byte
-        devFields.append(
-          FieldDefinition(
-            fieldDefinitionNumber: num,
-            size: size, baseType: baseType, developerDataIndex: developerDataIndex))
+        devFields.append(DeveloperFieldReference(key: key, size: size))
       }
     }
     definitions[localMesgType] = DefinitionMessage(
@@ -227,7 +229,7 @@ struct FITDecoder: ~Copyable {
   }
 
   private func resolveBaseType(_ rawValue: UInt8) throws(FITError) -> BaseType {
-    if let baseType = BaseType(rawValue: rawValue) {
+    if let baseType = BaseType(rawValue: rawValue), baseType != .invalid {
       return baseType
     }
     if options.strictDefinitions {
@@ -237,21 +239,19 @@ struct FITDecoder: ~Copyable {
   }
 
   private mutating func updateLastTimestamp(from message: Message) {
-    guard
-      let field = message.fields.first(where: { $0.fieldDefinitionNumber == FITField.timestamp }),
-      case .uint32(let timestamp) = field.values.first
-    else { return }
-    lastTimestamp = timestamp
+    if let timestamp = message.uint32Field(number: FITField.timestamp) {
+      lastTimestamp = timestamp
+    }
   }
 
   private mutating func updateDeveloperFieldBaseType(from message: Message) {
-    guard message.globalMessageNumber == FITGlobalMessage.developerDataDefinition,
+    guard message.globalMessageNumber == FITGlobalMessage.fieldDescription,
       let developerDataIndex = message.uint8Field(
-        number: FITDeveloperDataDefinitionField.developerDataIndex),
+        number: FITFieldDescriptionField.developerDataIndex),
       let fieldDefinitionNumber = message.uint8Field(
-        number: FITDeveloperDataDefinitionField.fieldDefinitionNumber),
+        number: FITFieldDescriptionField.fieldDefinitionNumber),
       let rawBaseType = message.uint8Field(
-        number: FITDeveloperDataDefinitionField.fitBaseTypeId),
+        number: FITFieldDescriptionField.fitBaseTypeId),
       let baseType = BaseType(rawValue: rawBaseType)
     else { return }
     developerFieldBaseTypes[
@@ -272,18 +272,22 @@ struct FITDecoder: ~Copyable {
     let bigEndian = def.architecture == 1
     var fields: [Field] = []
     fields.reserveCapacity(def.fields.count &+ def.devFields.count)
+    if let compressedTimestamp, !def.fields.contains(where: { $0.fieldDefinitionNumber == FITField.timestamp }) {
+      fields.append(
+        Field(
+          fieldDefinitionNumber: FITField.timestamp, baseType: .uint32,
+          values: [.uint32(compressedTimestamp)]))
+    }
     for fd in def.fields {
-      if fd.fieldDefinitionNumber == FITField.timestamp, let compressedTimestamp {
+      if options.useLegacySwiftFitCompressedLayout, fd.fieldDefinitionNumber == FITField.timestamp,
+        let compressedTimestamp
+      {
         fields.append(
-          Field(
-            fieldDefinitionNumber: fd.fieldDefinitionNumber,
-            baseType: fd.baseType,
-            values: [.uint32(compressedTimestamp)],
-            developerDataIndex: nil))
+          Field(fieldDefinitionNumber: FITField.timestamp, baseType: .uint32, values: [.uint32(compressedTimestamp)]))
         continue
       }
       let size = Int(fd.size)
-      guard cursor &+ size <= bytes.count else { throw FITError.truncated }
+      guard size <= limit - cursor else { throw FITError.truncated }
       let values = decodeField(
         bytes, from: cursor, size: size,
         baseType: fd.baseType, bigEndian: bigEndian)
@@ -297,18 +301,16 @@ struct FITDecoder: ~Copyable {
     // Developer field values are present whenever the active definition
     // declares dev fields, regardless of the data record's dev flag
     // (Apple Watch omits the flag while still writing the payload).
-    for fd in def.devFields {
-      let size = Int(fd.size)
-      guard cursor &+ size <= bytes.count else { throw FITError.truncated }
-      let values = decodeField(
-        bytes, from: cursor, size: size,
-        baseType: fd.baseType, bigEndian: bigEndian)
-      cursor &+= size
+    for reference in def.devFields {
+      let size = Int(reference.size)
+      guard size <= limit - cursor else { throw FITError.truncated }
+      let baseType = developerFieldBaseTypes[reference.key] ?? .byte
+      let values = decodeField(bytes, from: cursor, size: size, baseType: baseType, bigEndian: bigEndian)
+      cursor += size
       fields.append(
         Field(
-          fieldDefinitionNumber: fd.fieldDefinitionNumber,
-          baseType: fd.baseType, values: values,
-          developerDataIndex: fd.developerDataIndex))
+          fieldDefinitionNumber: reference.key.fieldDefinitionNumber,
+          baseType: baseType, values: values, developerDataIndex: reference.key.developerDataIndex))
     }
     return Message(
       globalMessageNumber: def.globalMessageNumber,

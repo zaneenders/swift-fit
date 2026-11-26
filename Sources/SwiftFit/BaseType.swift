@@ -59,7 +59,12 @@ struct FieldDefinition: Sendable {
   let fieldDefinitionNumber: UInt8
   let size: UInt8
   let baseType: BaseType
-  let developerDataIndex: UInt8?
+}
+
+/// The developer field's base type comes from a separate field_description message.
+struct DeveloperFieldReference: Sendable {
+  let key: DeveloperFieldKey
+  let size: UInt8
 }
 
 /// A definition message: maps a local message type to a global message number
@@ -68,5 +73,5 @@ struct DefinitionMessage: Sendable {
   let architecture: UInt8  // 0 = little-endian, 1 = big-endian
   let globalMessageNumber: UInt16
   let fields: [FieldDefinition]
-  let devFields: [FieldDefinition]  // developer fields (optional)
+  let devFields: [DeveloperFieldReference]  // developer fields (optional)
 }

@@ -9,13 +9,18 @@ public struct FITDecodeOptions: Sendable {
   /// When `true`, reject definition messages that declare unknown base types.
   public var strictDefinitions: Bool
 
+  /// Read the timestamp-bearing definitions emitted by older SwiftFit compressed writers.
+  public var useLegacySwiftFitCompressedLayout: Bool
+
   public init(
     validateFileCRC: Bool = false,
     validateHeaderCRC: Bool = false,
-    strictDefinitions: Bool = true
+    strictDefinitions: Bool = true,
+    useLegacySwiftFitCompressedLayout: Bool = false
   ) {
     self.validateFileCRC = validateFileCRC
     self.validateHeaderCRC = validateHeaderCRC
+    self.useLegacySwiftFitCompressedLayout = useLegacySwiftFitCompressedLayout
     self.strictDefinitions = strictDefinitions
   }
 }

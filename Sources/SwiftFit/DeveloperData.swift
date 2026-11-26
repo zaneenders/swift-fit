@@ -1,17 +1,17 @@
 /// Parsed `developer_data_id` message (global message #207).
 public struct DeveloperDataID: Sendable, Equatable {
   public let developerDataIndex: UInt8
-  public let developerId: UInt8
+  public let developerId: [UInt8]?
   public let applicationId: [UInt8]
 
-  public init(developerDataIndex: UInt8, developerId: UInt8, applicationId: [UInt8]) {
+  public init(developerDataIndex: UInt8, developerId: [UInt8]?, applicationId: [UInt8]) {
     self.developerDataIndex = developerDataIndex
     self.developerId = developerId
     self.applicationId = applicationId
   }
 }
 
-/// Parsed `developer_data_definition` message (global message #206).
+/// Parsed `field_description` message (global message #206).
 public struct DeveloperFieldDefinition: Sendable, Equatable {
   public let developerDataIndex: UInt8
   public let fieldDefinitionNumber: UInt8
@@ -46,19 +46,16 @@ public struct DeveloperFieldKey: Sendable, Hashable, Equatable {
 }
 
 enum DeveloperDataParser {
-  static let timestampFieldNumber: UInt8 = 253
-
   static func developerDataIDs(from messages: [Message]) -> [UInt8: DeveloperDataID] {
     var result: [UInt8: DeveloperDataID] = [:]
     for message in messages where message.globalMessageNumber == FITGlobalMessage.developerDataID {
       guard
-        let index = message.uint8Field(number: FITDeveloperDataIDField.developerDataIndex),
-        let developerId = message.uint8Field(number: FITDeveloperDataIDField.developerId)
+        let index = message.uint8Field(number: FITDeveloperDataIDField.developerDataIndex)
       else { continue }
       let applicationId = message.byteArrayField(number: FITDeveloperDataIDField.applicationId) ?? []
       result[index] = DeveloperDataID(
         developerDataIndex: index,
-        developerId: developerId,
+        developerId: message.byteArrayField(number: FITDeveloperDataIDField.developerId),
         applicationId: applicationId
       )
     }
@@ -69,16 +66,16 @@ enum DeveloperDataParser {
     from messages: [Message]
   ) -> [DeveloperFieldKey: DeveloperFieldDefinition] {
     var result: [DeveloperFieldKey: DeveloperFieldDefinition] = [:]
-    for message in messages where message.globalMessageNumber == FITGlobalMessage.developerDataDefinition {
+    for message in messages where message.globalMessageNumber == FITGlobalMessage.fieldDescription {
       guard
-        let index = message.uint8Field(number: FITDeveloperDataDefinitionField.developerDataIndex),
+        let index = message.uint8Field(number: FITFieldDescriptionField.developerDataIndex),
         let fieldNumber = message.uint8Field(
-          number: FITDeveloperDataDefinitionField.fieldDefinitionNumber),
-        let baseTypeRaw = message.uint8Field(number: FITDeveloperDataDefinitionField.fitBaseTypeId),
+          number: FITFieldDescriptionField.fieldDefinitionNumber),
+        let baseTypeRaw = message.uint8Field(number: FITFieldDescriptionField.fitBaseTypeId),
         let baseType = BaseType(rawValue: baseTypeRaw)
       else { continue }
-      let fieldName = message.stringField(number: FITDeveloperDataDefinitionField.fieldName) ?? ""
-      let units = message.stringField(number: FITDeveloperDataDefinitionField.units)
+      let fieldName = message.stringField(number: FITFieldDescriptionField.fieldName) ?? ""
+      let units = message.stringField(number: FITFieldDescriptionField.units)
       let key = DeveloperFieldKey(
         developerDataIndex: index,
         fieldDefinitionNumber: fieldNumber

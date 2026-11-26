@@ -36,15 +36,15 @@ import Testing
     #expect(message.stringField(number: 1) == nil)
   }
 
-  @Test func stringAccessorTrimsWhitespaceAndRejectsBlankOrWrongType() {
+  @Test func stringAccessorPreservesRecordedWhitespace() {
     let message = Message(globalMessageNumber: 1, fields: [
       Field(fieldDefinitionNumber: 0, baseType: .string, values: [.string("  hello \n")]),
       Field(fieldDefinitionNumber: 1, baseType: .string, values: [.string(" \t\n ")]),
       Field(fieldDefinitionNumber: 2, baseType: .uint8, values: [.uint8(1)]),
     ])
 
-    #expect(message.stringField(number: 0) == "hello")
-    #expect(message.stringField(number: 1) == nil)
+    #expect(message.stringField(number: 0) == "  hello \n")
+    #expect(message.stringField(number: 1) == " \t\n ")
     #expect(message.stringField(number: 2) == nil)
     #expect(message.stringField(number: 99) == nil)
   }

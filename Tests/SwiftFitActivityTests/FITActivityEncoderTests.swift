@@ -8,7 +8,9 @@ import Testing
     let fitEpoch = Date(timeIntervalSince1970: TimeInterval(fitEpochOffset))
     let startTimestamp = UInt32(fitEpoch.addingTimeInterval(120).timeIntervalSince1970) &- fitEpochOffset
 
-    let original = FITActivitySummary(
+    let lap = FITActivityLap(
+      startTime: startTimestamp, endTime: startTimestamp + 1, elapsedMilliseconds: 1000,
+      timerMilliseconds: 1000, distanceMeters: 425,
       points: [
         FITTrackPoint(
           lat: 40.7608,
@@ -28,13 +30,10 @@ import Testing
           distanceMeters: 110,
           timestamp: startTimestamp &+ 1
         ),
-      ],
-      sport: .running,
-      subSport: .treadmill,
-      sessionDistanceMeters: 425
-    )
+      ])
+    let session = FITActivitySession(sport: .running, subSport: .treadmill, laps: [lap])
 
-    let bytes = try FITActivityEncoder.encode(original)
+    let bytes = try FITActivityEncoder.encode(sessions: [session])
     let decoded = try FITActivityParser.parse(bytes: bytes)
 
     #expect(decoded.points.count == 2)
@@ -50,5 +49,68 @@ import Testing
     #expect(first.heartRate == 140)
     #expect(abs((first.speedMps ?? 0) - 5.0) < 0.01)
     #expect(abs((first.distanceMeters ?? 0) - 100) < 0.01)
+  }
+}
+
+extension FITActivityEncoderTests {
+  private func point(_ time: UInt32?, lon: Double? = 180, altitude: Double? = nil, speed: Double? = nil)
+    -> FITTrackPoint
+  {
+    FITTrackPoint(
+      lat: 0, lon: lon, altitudeMeters: altitude, heartRate: 120,
+      speedMps: speed, distanceMeters: 20, timestamp: time)
+  }
+
+  private func lap(start: UInt32, points: [FITTrackPoint], timer: UInt32 = 2000) -> FITActivityLap {
+    FITActivityLap(
+      startTime: start, endTime: start + 2, elapsedMilliseconds: 2000,
+      timerMilliseconds: timer, distanceMeters: 20, points: points)
+  }
+
+  @Test func writesMultisportSummaryAndPreservesTiming() throws {
+    let sessions = [
+      FITActivitySession(
+        sport: .cycling,
+        laps: [
+          lap(start: 100, points: [point(100, altitude: 14_000)], timer: 1000),
+          lap(start: 102, points: [point(104)]),
+        ]),
+      FITActivitySession(sport: .running, laps: [lap(start: 105, points: [point(106)])]),
+    ]
+    let bytes = try FITActivityEncoder.encode(sessions: sessions, localTimestamp: 3707)
+    let summary = try FITActivityParser.parse(
+      bytes: bytes, options: .init(validateFileCRC: true, validateHeaderCRC: true))
+    #expect(summary.file.messages.first?.globalMessageNumber == FITGlobalMessage.fileID)
+    #expect(summary.file.messages.first?.uint32Field(number: 4) == 100)
+    #expect(summary.laps.count == 3)
+    #expect(summary.points.first?.lon == -180)
+    #expect(summary.points.first?.altitudeMeters == 14_000)
+    #expect(summary.sessions.map { $0.uint16Field(number: FITSessionField.firstLapIndex) } == [0, 2])
+    #expect(summary.sessions.map { $0.uint16Field(number: FITSessionField.numLaps) } == [2, 1])
+    #expect(summary.sessions.map { $0.uint32Field(number: FITSessionField.totalElapsedTime) } == [4000, 2000])
+    #expect(summary.sessions.map { $0.uint32Field(number: FITSessionField.totalTimerTime) } == [3000, 2000])
+    #expect(summary.sport == nil)
+    #expect(summary.sessionDistanceMeters == 60)
+    let activity = try #require(summary.file.messages.last)
+    #expect(activity.globalMessageNumber == FITGlobalMessage.activity)
+    #expect(activity.uint16Field(number: FITActivityField.numSessions) == 2)
+    #expect(activity.uint32Field(number: FITActivityField.totalTimerTime) == 5000)
+    #expect(activity.uint32Field(number: FITActivityField.localTimestamp) == 3707)
+  }
+
+  @Test func rejectsUnrepresentableRecords() throws {
+    let cases: [(FITTrackPoint, UInt8)] = [
+      (point(nil), FITRecordField.timestamp), (point(99), FITRecordField.timestamp),
+      (point(100, lon: .nan), FITRecordField.positionLong),
+      (point(100, altitude: -501), FITRecordField.enhancedAltitude),
+      (point(100, speed: .infinity), FITRecordField.enhancedSpeed),
+      (point(100, speed: -1), FITRecordField.enhancedSpeed),
+    ]
+    for (point, field) in cases {
+      let session = FITActivitySession(laps: [lap(start: 100, points: [point])])
+      #expect(throws: FITWriterError.invalidRecordField(point: 0, number: field)) {
+        try FITActivityEncoder.encode(sessions: [session])
+      }
+    }
   }
 }

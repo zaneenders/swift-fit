@@ -1,101 +1,112 @@
+public enum FITProtocolVersion: UInt8, Sendable {
+  case v1 = 0x10
+  case v2 = 0x20
+}
+
 public struct FITWriter: Sendable {
   private var data: [UInt8] = []
-  private var nextLocalType: UInt8 = 0
-  private var definitions: [LocalTypeDef] = []
-  private var lastTimestamp: UInt32 = 0
+  private var definitions: [UInt8: LocalTypeDef] = [:]
+  private var lastTimestamp: UInt32?
 
-  /// Profile version written into the header. Defaults to 8468 (21.20).
-  public var profileVersion: UInt16 = 8468
-  /// Protocol version written into the header. Defaults to 0x10 (1.0).
-  public var protocolVersion: UInt8 = 0x10
-  /// When `true`, consecutive data messages may use compressed timestamp headers.
-  /// Disabled by default because definitions must use a compression-compatible
-  /// field layout; normal timestamp-bearing definitions are not interoperable.
+  /// Profile used to produce these definitions.
+  public var profileVersion: UInt16 = fitProfileVersion
+  public let protocolVersion: FITProtocolVersion
   public var useCompressedTimestamps: Bool = false
 
-  /// Create a new FIT writer.
-  public init() {}
+  public init(protocolVersion: FITProtocolVersion = .v2) {
+    self.protocolVersion = protocolVersion
+  }
 
   // MARK: - Definition
 
   /// Register a definition message and return its local message type handle.
-  /// Up to 16 local types (0–15) are supported.
+  /// Pass an existing local type (0–15) to replace its active definition.
   @discardableResult
   public mutating func define(
     globalMessageNumber: UInt16,
+    localType: UInt8? = nil,
     fields: [(number: UInt8, size: Int, baseType: BaseType)] = [],
     developerFields: [(
       number: UInt8, size: Int, developerDataIndex: UInt8, baseType: BaseType
     )] = []
   ) throws(FITWriterError) -> UInt8 {
-    guard developerFields.isEmpty || protocolVersion >> 4 >= 2 else {
-      throw FITWriterError.developerDataRequiresProtocol2
-    }
-    guard nextLocalType <= 15 else { throw FITWriterError.tooManyLocalTypes }
-    guard fields.count <= 255 else { throw FITWriterError.tooManyFields(fields.count) }
-    guard developerFields.count <= 255 else {
-      throw FITWriterError.tooManyFields(developerFields.count)
-    }
+    guard developerFields.isEmpty || protocolVersion == .v2 else { throw .requiresProtocol2 }
+    guard fields.count <= 255 else { throw .tooManyFields(fields.count) }
+    guard developerFields.count <= 255 else { throw .tooManyFields(developerFields.count) }
+
+    var nativeNumbers: Set<UInt8> = []
     for field in fields {
-      guard (1...255).contains(field.size) else {
-        throw FITWriterError.invalidFieldSize(field.size)
+      guard field.number != 255, nativeNumbers.insert(field.number).inserted else {
+        throw .invalidFieldNumber(field.number)
       }
-      guard field.baseType == .string || field.baseType.size > 0,
-        field.baseType == .string || field.size.isMultiple(of: field.baseType.size)
-      else { throw FITWriterError.invalidFieldSize(field.size) }
     }
+    var developerKeys: Set<DeveloperFieldKey> = []
     for field in developerFields {
-      guard (1...255).contains(field.size) else {
-        throw FITWriterError.invalidFieldSize(field.size)
-      }
-    }
-    let local = nextLocalType
-    nextLocalType &+= 1
-
-    let hasDev = !developerFields.isEmpty
-    let hdr: UInt8 = 0b0100_0000 | (hasDev ? 0x20 : 0x00) | (local & 0x0F)
-    data.append(hdr)
-    data.append(0x00)  // reserved
-    data.append(0x00)  // architecture: little-endian
-    appendUInt16LE(globalMessageNumber)
-    data.append(UInt8(fields.count))
-
-    for (num, size, baseType) in fields {
-      data.append(num)
-      data.append(UInt8(size))
-      data.append(baseType.rawValue)
-    }
-
-    if hasDev {
-      data.append(UInt8(developerFields.count))
-      for (num, size, developerDataIndex, _) in developerFields {
-        data.append(num)
-        data.append(UInt8(size))
-        data.append(developerDataIndex)
+      let key = DeveloperFieldKey(developerDataIndex: field.developerDataIndex, fieldDefinitionNumber: field.number)
+      guard field.number != 255, field.developerDataIndex != 255, developerKeys.insert(key).inserted else {
+        throw .invalidDeveloperField(key)
       }
     }
 
-    definitions.append(
-      LocalTypeDef(
-        local: local,
-        globalMessageNumber: globalMessageNumber,
-        fields: fields,
-        devFields: developerFields
-      ))
+    let allFields = fields + developerFields.map { ($0.number, $0.size, $0.baseType) }
+    for field in allFields {
+      guard (1...255).contains(field.size), field.baseType.size > 0,
+        field.size.isMultiple(of: field.baseType.size)
+      else { throw .invalidFieldSize(field.size) }
+      if protocolVersion == .v1, [.sint64, .uint64, .uint64z].contains(field.baseType) {
+        throw .requiresProtocol2
+      }
+    }
 
+    let local: UInt8
+    if let localType {
+      guard localType < 16 else { throw .invalidLocalType(localType) }
+      local = localType
+    } else {
+      guard let free = (UInt8(0)..<16).first(where: { definitions[$0] == nil }) else {
+        throw .tooManyLocalTypes
+      }
+      local = free
+    }
+    let def = LocalTypeDef(
+      local: local, globalMessageNumber: globalMessageNumber,
+      fields: fields, devFields: developerFields)
+    emitDefinition(def)
+    definitions[local] = def
     return local
+  }
+
+  private mutating func emitDefinition(_ def: LocalTypeDef) {
+    let fields = def.compressed ? def.fields.filter { $0.number != FITField.timestamp } : def.fields
+    let hasDev = !def.devFields.isEmpty
+    data.append(0x40 | (hasDev ? 0x20 : 0) | def.local)
+    data.append(0)  // reserved
+    data.append(0)  // little-endian architecture
+    appendUInt16LE(def.globalMessageNumber)
+    data.append(UInt8(fields.count))
+    for field in fields {
+      data.append(contentsOf: [field.number, UInt8(field.size), field.baseType.rawValue])
+    }
+    if hasDev {
+      data.append(UInt8(def.devFields.count))
+      for field in def.devFields {
+        data.append(contentsOf: [field.number, UInt8(field.size), field.developerDataIndex])
+      }
+    }
   }
 
   // MARK: - Data
 
   /// Write a data message for the given local message type.
   public mutating func write(localType: UInt8, values: [Value]) throws(FITWriterError) {
-    guard let def = definitions.first(where: { $0.local == localType }) else {
+    guard var def = definitions[localType] else {
       throw FITWriterError.unknownLocalType(localType)
     }
-    let allFields = def.fields + def.devFields.map {
-      (number: $0.number, size: $0.size, baseType: $0.baseType)
-    }
+    let allFields =
+      def.fields
+      + def.devFields.map {
+        (number: $0.number, size: $0.size, baseType: $0.baseType)
+      }
     guard values.count <= allFields.count else {
       throw FITWriterError.tooManyValues(expected: allFields.count, actual: values.count)
     }
@@ -103,48 +114,47 @@ public struct FITWriter: Sendable {
       try validate(value: value, for: field)
     }
 
-    if useCompressedTimestamps,
-      localType <= 3,
-      let timestampIndex = def.fields.firstIndex(where: { $0.number == FITField.timestamp }),
-      // FIT compressed timestamp records omit the timestamp bytes from the
-      // payload, so timestamp must be the final native field in the definition.
-      // Otherwise decoders consume the following fields at the wrong offsets.
-      timestampIndex == def.fields.count - 1,
-      timestampIndex < values.count,
-      case .uint32(let timestamp) = values[timestampIndex],
-      lastTimestamp != 0,
-      timestamp >= lastTimestamp,
-      timestamp - lastTimestamp < 32
+    var timestamp: UInt32?
+    if let index = def.fields.firstIndex(where: { $0.number == FITField.timestamp }),
+      index < values.count, case .uint32(let value) = values[index], value != UInt32.max
     {
-      let offset = UInt8(timestamp & 0x1F)
-      let hdr: UInt8 = 0x80 | ((localType & 0x03) << 5) | offset
-      data.append(hdr)
-      writeFieldValues(def: def, values: values, skipTimestamp: true)
-      lastTimestamp = timestamp
-      return
+      timestamp = value
     }
 
-    let hdr: UInt8 = (localType & 0x0F)
-    data.append(hdr)
-    writeFieldValues(def: def, values: values, skipTimestamp: false)
-    if let timestampIndex = def.fields.firstIndex(where: { $0.number == FITField.timestamp }),
-      timestampIndex < values.count,
-      case .uint32(let timestamp) = values[timestampIndex]
+    var compressed = false
+    if useCompressedTimestamps, localType < 4, def.fields.count > 1,
+      let timestamp, let lastTimestamp, timestamp >= lastTimestamp
     {
-      lastTimestamp = timestamp
+      compressed = timestamp - lastTimestamp < 32
     }
+    // A compressed header supplies the timestamp. Its payload must still match
+    // every field in the active wire definition, including developer fields.
+    if def.compressed != compressed {
+      def.compressed = compressed
+      emitDefinition(def)
+      definitions[localType] = def
+    }
+    if compressed, let timestamp {
+      data.append(0x80 | (localType << 5) | UInt8(timestamp & 0x1F))
+    } else {
+      data.append(localType)
+    }
+    writeFieldValues(def: def, values: values, skipTimestamp: compressed)
+    if let timestamp { lastTimestamp = timestamp }
   }
 
   // MARK: - Finish
 
   /// Finalise the file, returning the complete FIT file bytes (header + data + CRC).
-  public consuming func finish() -> [UInt8] {
-    let dataSize = UInt32(data.count)
+  public consuming func finish() throws(FITWriterError) -> [UInt8] {
+    guard let dataSize = UInt32(exactly: data.count), data.count <= Int.max - 16 else {
+      throw .fileTooLarge
+    }
 
     var header: [UInt8] = []
     header.reserveCapacity(14)
     header.append(14)
-    header.append(protocolVersion)
+    header.append(protocolVersion.rawValue)
     header.append(UInt8(profileVersion & 0xFF))
     header.append(UInt8((profileVersion >> 8) & 0xFF))
     writeUInt32LE(dataSize, to: &header)
@@ -300,12 +310,14 @@ public struct FITWriter: Sendable {
 
 /// Internal: stored definition for a local message type.
 private struct LocalTypeDef: Sendable {
+  var compressed = false
   let local: UInt8
   let globalMessageNumber: UInt16
   let fields: [(number: UInt8, size: Int, baseType: BaseType)]
-  let devFields: [(
-    number: UInt8, size: Int, developerDataIndex: UInt8, baseType: BaseType
-  )]
+  let devFields:
+    [(
+      number: UInt8, size: Int, developerDataIndex: UInt8, baseType: BaseType
+    )]
 }
 
 // MARK: - Foundation convenience
@@ -315,8 +327,8 @@ import Foundation
 
 extension FITWriter {
   /// Finalise and return `Data` instead of `[UInt8]`.
-  public consuming func finishData() -> Data {
-    Data(finish())
+  public consuming func finishData() throws(FITWriterError) -> Data {
+    Data(try finish())
   }
 }
 #endif
