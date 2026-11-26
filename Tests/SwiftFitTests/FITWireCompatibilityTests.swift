@@ -58,19 +58,68 @@ import Testing
     #expect(throws: FITError.truncated) { try FITFile(bytes: file([0x40, 0, 0, 1, 0, 1, 3, 1])) }
   }
 
-  @Test func writerCanSwitchLayoutsAndRedefineLocalHandles() throws {
+  @Test func writerCanRedefineHandlesUsedByCompressedRecords() throws {
     var writer = FITWriter()
     writer.useCompressedTimestamps = true
     let local = try writer.define(globalMessageNumber: 20, fields: [(253, 4, .uint32), (3, 1, .uint8)])
     for timestamp: UInt32 in [0, 1, 50, 51, 52, 2] {
       try writer.write(localType: local, values: [.uint32(timestamp), .uint8(100)])
     }
-    try writer.define(globalMessageNumber: 18, localType: local, fields: [(5, 1, .enumType)])
-    try writer.write(localType: local, values: [.enumType(2)])
+    try writer.define(globalMessageNumber: 18, localType: local, fields: [(253, 4, .uint32), (5, 1, .enumType)])
+    try writer.write(localType: local, values: [.uint32(3), .enumType(2)])
     let fit = try FITFile(bytes: writer.finish())
-    #expect(fit.messages.compactMap { $0.uint32Field(number: 253) } == [0, 1, 50, 51, 52, 2])
+    #expect(fit.messages.compactMap { $0.uint32Field(number: 253) } == [0, 1, 50, 51, 52, 2, 3])
     #expect(fit.messages.last?.globalMessageNumber == 18)
     #expect(fit.messages.last?.enumField(number: 5) == 2)
+  }
+
+  @Test func reusesCompressedDefinitionAcrossTimestampGaps() throws {
+    let timestamps: [UInt32] = (0..<16).flatMap { group in
+      let start = UInt32(group) * 60
+      return [start, start + 1]
+    }
+
+    func encode(compressed: Bool) throws -> [UInt8] {
+      var writer = FITWriter()
+      writer.useCompressedTimestamps = compressed
+      let local = try writer.define(
+        globalMessageNumber: 20, fields: [(253, 4, .uint32), (3, 1, .uint8)],
+        developerFields: [(0, 2, 0, .byte)])
+      for (index, time) in timestamps.enumerated() {
+        try writer.write(localType: local, values: [.uint32(time), .uint8(100), .bytes([5, UInt8(index)])])
+      }
+      return try writer.finish()
+    }
+
+    let compressed = try encode(compressed: true)
+    let full = try encode(compressed: false)
+    #expect(compressed.count < full.count)
+    let fit = try FITFile(bytes: compressed, options: .init(validateFileCRC: true))
+    #expect(fit.messages.map { $0.uint32Field(number: 253) } == timestamps)
+    #expect(fit.messages.map { $0.uint8Field(number: 3) } == Array(repeating: 100, count: timestamps.count))
+    #expect(
+      fit.messages.map { $0.developerField(number: 0, developerDataIndex: 0)?.values }
+        == timestamps.indices.map { [.byte(5), .byte(UInt8($0))] })
+  }
+
+  @Test func normalDefinitionsCanClaimAllCompressedTimestampSlots() throws {
+    var writer = FITWriter()
+    writer.useCompressedTimestamps = true
+    let local = try writer.define(globalMessageNumber: 20, fields: [(253, 4, .uint32), (3, 1, .uint8)])
+    try writer.write(localType: local, values: [.uint32(30), .uint8(100)])
+    try writer.write(localType: local, values: [.uint32(31), .uint8(101)])
+
+    for number in UInt8(1)...3 {
+      let other = try writer.define(globalMessageNumber: UInt16(number), fields: [(0, 1, .uint8)])
+      #expect(other == number)
+      try writer.write(localType: other, values: [.uint8(number)])
+    }
+    try writer.write(localType: local, values: [.uint32(32), .uint8(102)])
+
+    let fit = try FITFile(bytes: writer.finish())
+    #expect(fit.messages.map(\.globalMessageNumber) == [20, 20, 1, 2, 3, 20])
+    #expect(fit.messages.compactMap { $0.uint32Field(number: 253) } == [30, 31, 32])
+    #expect(fit.messages.compactMap { $0.uint8Field(number: 3) } == [100, 101, 102])
   }
 
   @Test(arguments: [BaseType.sint64, .uint64, .uint64z])

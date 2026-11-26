@@ -32,7 +32,7 @@ import Testing
     #expect(fit.messages[2].uint32Field(number: FITField.timestamp) == baseTimestamp &+ 7)
   }
 
-  @Test func writerRedefinesLocalTypeToExcludeTimestamp() throws {
+  @Test func writerUsesSeparateLocalTypeForCompressedTimestamps() throws {
     var writer = FITWriter()
     writer.useCompressedTimestamps = true
     let recordLocal = try writer.define(
@@ -47,9 +47,12 @@ import Testing
     try writer.write(localType: recordLocal, values: [.uint32(baseTimestamp + 1), .uint8(11)])
 
     let bytes = try writer.finish()
-    // Definition is 12 bytes and the first normal record is 6 bytes after the
-    // 14-byte header. A new definition omits the timestamp before the compressed record.
-    #expect(bytes[32] == 0x40 | recordLocal)
+    // The 14-byte file header, 12-byte full definition, and 6-byte normal record
+    // precede the definition for compressed records.
+    try #require(bytes.indices.contains(41))
+    let compressedLocal = (bytes[41] >> 5) & 0x03
+    #expect(compressedLocal != recordLocal)
+    #expect(bytes[32] == 0x40 | compressedLocal)
     #expect(bytes[37] == 1)
     #expect(bytes[41] & 0x80 != 0)
     let fit = try FITFile(bytes: bytes)

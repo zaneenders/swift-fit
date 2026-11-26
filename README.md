@@ -35,7 +35,7 @@ let run = FITActivitySession(sport: .running, laps: [lap])
 let bytesToSave = try FITActivityEncoder.encode(sessions: [run])
 ```
 
-Pass one session per sport or transition and its laps in chronological order. Gaps between laps in the same session count toward elapsed time. Timer time is the sum of the measured lap timers. Each record requires a timestamp and at least one measurement. Pass `localTimestamp` when the local wall-clock time at the end of the activity is known. The encoder emits start and stop events for continuous sessions. For paused sessions it writes the supplied timer duration and leaves the precise pause times unspecified.
+Pass one session per sport or transition and its laps in chronological order. Within a session, each lap starts at the previous lap's end timestamp. Gaps are allowed between sessions. Include pause time in the elapsed duration of the lap that spans it. Session elapsed and timer times are sums of the corresponding lap durations. Both lap and session elapsed times must agree with their timestamp spans to within FIT's one-second resolution. Each record requires a timestamp and at least one measurement. Pass `localTimestamp` when the local wall-clock time at the end of the activity is known. The encoder emits start and stop events for continuous sessions. For paused sessions it writes the supplied timer duration and leaves the precise pause times unspecified.
 
 ### Decode options
 
@@ -76,7 +76,7 @@ try writer.write(localType: hrv, values: [.array([.uint16(800), .uint16(810)])])
 
 - 12- and 14-byte headers with optional header CRC validation
 - Definition and data messages, including reuse of local numbers via `define(globalMessageNumber:localType:fields:developerFields:)`
-- Compressed timestamp headers (read and write)
+- Compressed timestamp headers (read and write). The writer reuses a spare local type in 0–3 when available and writes full timestamps otherwise.
 - Packed record speed and cumulative distance in activity summaries
 - Developer field payloads in definitions
 - `developer_data_id` (207) and `field_description` (206) message parsing
@@ -123,23 +123,11 @@ python3 -m venv .build/fit-reference
 
 The profile generator writes the supported field constants when run without `--check`. The test inputs come from [Garmin’s FIT SDK tools](https://github.com/garmin/fit-sdk-tools/tree/main/examples), [the Go FIT corpus](https://github.com/muktihari/fit/tree/main/testdata), and [python-fitparse’s device fixtures](https://github.com/dtcooper/python-fitparse/tree/master/tests/files).
 
-To measure native test coverage, use the commands below.
+To generate the native coverage report on macOS or Linux, run the tests with coverage enabled. SwiftPM prints the path to the generated JSON report with `--show-codecov-path`.
 
-**macOS**
-```bash
-export PATH="$HOME/.swiftly/bin:$PATH"
-swift test --enable-code-coverage
-PROFDATA=$(find .build -name '*.profdata' -print -quit)
-BIN=$(find .build -name 'SwiftFitPackageTests' -type f -not -path '*.dSYM*' -print -quit)
-xcrun llvm-cov report "$BIN" --instr-profile="$PROFDATA" --ignore-filename-regex='(\.build/|Tests/)'
-```
-
-**Linux**
 ```bash
 swift test --enable-code-coverage
-PROFDATA=$(find .build -name '*.profdata' -print -quit)
-BIN=$(find .build -name 'SwiftFitPackageTests.xctest' -type f -print -quit)
-llvm-cov report "$BIN" --instr-profile="$PROFDATA" --ignore-filename-regex='(\.build/|Tests/)'
+swift test --show-codecov-path
 ```
 
 ## License

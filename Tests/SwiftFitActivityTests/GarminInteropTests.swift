@@ -95,12 +95,11 @@ struct GarminInteropTests {
       startTime: start, endTime: start + 9, elapsedMilliseconds: 9000,
       timerMilliseconds: 9000, distanceMeters: 9, points: points)
     let session = FITActivitySession(sport: .running, laps: [lap])
-    for compressed in [false, true] {
-      let bytes = try FITActivityEncoder.encode(
-        sessions: [session], localTimestamp: start + 3609,
-        useCompressedTimestamps: compressed)
-      let name = compressed ? "compressed.fit" : "normal.fit"
-      try Data(bytes).write(to: root.appendingPathComponent(name))
-    }
+    let normal = try FITActivityEncoder.encode(sessions: [session], localTimestamp: start + 3609)
+    let compressed = try FITActivityEncoder.encode(
+      sessions: [session], localTimestamp: start + 3609, useCompressedTimestamps: true)
+    #expect(compressed.count < normal.count)
+    try Data(normal).write(to: root.appendingPathComponent("normal.fit"))
+    try Data(compressed).write(to: root.appendingPathComponent("compressed.fit"))
   }
 }

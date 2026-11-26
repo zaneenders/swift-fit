@@ -7,6 +7,10 @@ import SwiftFit
 
 let args = CommandLine.arguments
 let iterations = args.count > 1 ? Int(args[1]) ?? 5 : 5
+guard iterations > 0 else {
+    print("ERROR: iterations must be greater than zero")
+    exit(1)
+}
 let dir = args.count > 2 ? args[2] : "activities"
 
 let fm = FileManager.default

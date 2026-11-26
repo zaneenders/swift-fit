@@ -114,24 +114,52 @@ extension FITActivityEncoderTests {
     }
   }
 
-  @Test func countsOnlyWithinSessionGapsAsElapsedTime() throws {
+  @Test func preservesSubsecondDurationsAndAllowsGapsBetweenSessions() throws {
     var first = lap(start: 100, points: [point(100)])
     first.elapsedMilliseconds = 2250
     let sessions = [
-      FITActivitySession(laps: [first, lap(start: 162, points: [point(163)])]),
+      FITActivitySession(laps: [first, lap(start: 102, points: [point(103)])]),
       FITActivitySession(laps: [lap(start: 200, points: [point(200)])]),
     ]
     let summary = try FITActivityParser.parse(bytes: FITActivityEncoder.encode(sessions: sessions))
     #expect(summary.laps.map { $0.uint32Field(number: FITLapField.totalElapsedTime) } == [2250, 2000, 2000])
-    #expect(summary.sessions.map { $0.uint32Field(number: FITSessionField.totalElapsedTime) } == [64_250, 2000])
+    #expect(summary.sessions.map { $0.uint32Field(number: FITSessionField.totalElapsedTime) } == [4250, 2000])
     #expect(summary.sessions.map { $0.uint32Field(number: FITSessionField.totalTimerTime) } == [4000, 2000])
     #expect(summary.file.messages.last?.uint32Field(number: FITActivityField.totalTimerTime) == 6000)
   }
 
-  @Test func rejectsSessionElapsedTimeOverflowAcrossGap() {
+  @Test func rejectsGapsBetweenLapsInOneSession() {
     let session = FITActivitySession(laps: [
-      lap(start: 0, points: [point(0)]), lap(start: 5_000_000, points: []),
+      lap(start: 100, points: [point(100)]), lap(start: 162, points: [point(162)]),
     ])
+    #expect(throws: FITWriterError.invalidLap(1)) { try FITActivityEncoder.encode(sessions: [session]) }
+  }
+
+  @Test(arguments: [UInt32(1000), 3000, 3_600_000])
+  func rejectsLapElapsedTimeOutsideTimestampResolution(elapsed: UInt32) {
+    var measured = lap(start: 100, points: [point(100)], timer: 1000)
+    measured.elapsedMilliseconds = elapsed
+    let session = FITActivitySession(laps: [measured])
+    #expect(throws: FITWriterError.invalidLap(0)) { try FITActivityEncoder.encode(sessions: [session]) }
+  }
+
+  @Test func rejectsElapsedTimeDriftAcrossLaps() {
+    var first = lap(start: 100, points: [point(100)])
+    var second = lap(start: 102, points: [point(102)])
+    first.elapsedMilliseconds = 2600
+    second.elapsedMilliseconds = 2600
+    let session = FITActivitySession(laps: [first, second])
+    #expect(throws: FITWriterError.invalidSession(0)) { try FITActivityEncoder.encode(sessions: [session]) }
+  }
+
+  @Test func rejectsSessionElapsedTimeOverflow() {
+    let first = FITActivityLap(
+      startTime: 0, endTime: 3_000_000, elapsedMilliseconds: 3_000_000_000,
+      timerMilliseconds: 2000, points: [point(0)])
+    let second = FITActivityLap(
+      startTime: 3_000_000, endTime: 6_000_000, elapsedMilliseconds: 3_000_000_000,
+      timerMilliseconds: 2000, points: [])
+    let session = FITActivitySession(laps: [first, second])
     #expect(throws: FITWriterError.invalidSession(0)) { try FITActivityEncoder.encode(sessions: [session]) }
   }
 }

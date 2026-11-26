@@ -6,11 +6,14 @@ public enum FITProtocolVersion: UInt8, Sendable {
 public struct FITWriter: Sendable {
   private var data: [UInt8] = []
   private var definitions: [UInt8: LocalTypeDef] = [:]
+  /// Maps each compressed wire local type to the handle of its full definition.
+  private var compressedDefinitions: [UInt8: UInt8] = [:]
   private var lastTimestamp: UInt32?
 
   /// Profile used to produce these definitions.
   public var profileVersion: UInt16 = fitProfileVersion
   public let protocolVersion: FITProtocolVersion
+  /// Use compressed timestamp headers when a spare local type is available.
   public var useCompressedTimestamps: Bool = false
 
   public init(protocolVersion: FITProtocolVersion = .v2) {
@@ -69,17 +72,21 @@ public struct FITWriter: Sendable {
       local = free
     }
     let def = LocalTypeDef(
-      local: local, globalMessageNumber: globalMessageNumber,
+      globalMessageNumber: globalMessageNumber,
       fields: fields, devFields: developerFields)
-    emitDefinition(def)
+    compressedDefinitions.removeValue(forKey: local)
+    if let alias = compressedDefinitions.first(where: { $0.value == local })?.key {
+      compressedDefinitions.removeValue(forKey: alias)
+    }
+    emitDefinition(def, localType: local)
     definitions[local] = def
     return local
   }
 
-  private mutating func emitDefinition(_ def: LocalTypeDef) {
-    let fields = def.compressed ? def.fields.filter { $0.number != FITField.timestamp } : def.fields
+  private mutating func emitDefinition(_ def: LocalTypeDef, localType: UInt8, skipTimestamp: Bool = false) {
+    let fields = skipTimestamp ? def.fields.filter { $0.number != FITField.timestamp } : def.fields
     let hasDev = !def.devFields.isEmpty
-    data.append(0x40 | (hasDev ? 0x20 : 0) | def.local)
+    data.append(0x40 | (hasDev ? 0x20 : 0) | localType)
     data.append(0)  // reserved
     data.append(0)  // little-endian architecture
     appendUInt16LE(def.globalMessageNumber)
@@ -99,7 +106,7 @@ public struct FITWriter: Sendable {
 
   /// Write a data message for the given local message type.
   public mutating func write(localType: UInt8, values: [Value]) throws(FITWriterError) {
-    guard var def = definitions[localType] else {
+    guard let def = definitions[localType] else {
       throw FITWriterError.unknownLocalType(localType)
     }
     let allFields =
@@ -115,7 +122,7 @@ public struct FITWriter: Sendable {
     }
 
     var timestamp: UInt32?
-    var compressed = false
+    var compressedHeader: UInt8?
     if let index = def.fields.firstIndex(where: { $0.number == FITField.timestamp }), index < values.count {
       let first: Value?
       if case .array(let elements) = values[index] { first = elements.first } else { first = values[index] }
@@ -126,25 +133,28 @@ public struct FITWriter: Sendable {
       }
       if useCompressedTimestamps, localType < 4, def.fields.count > 1,
         def.fields[index].baseType == .uint32, def.fields[index].size == 4,
-        let timestamp, let lastTimestamp, timestamp >= lastTimestamp
+        let timestamp, let lastTimestamp, timestamp >= lastTimestamp, timestamp - lastTimestamp < 32,
+        let alias = compressedLocalType(for: localType, definition: def)
       {
-        compressed = timestamp - lastTimestamp < 32
+        compressedHeader = 0x80 | (alias << 5) | UInt8(timestamp & 0x1F)
       }
     }
-    // A compressed header supplies the timestamp. Its payload must still match
-    // every field in the active wire definition, including developer fields.
-    if def.compressed != compressed {
-      def.compressed = compressed
-      emitDefinition(def)
-      definitions[localType] = def
-    }
-    if compressed, let timestamp {
-      data.append(0x80 | (localType << 5) | UInt8(timestamp & 0x1F))
-    } else {
-      data.append(localType)
-    }
-    writeFieldValues(def: def, values: values, skipTimestamp: compressed)
+    data.append(compressedHeader ?? localType)
+    writeFieldValues(def: def, values: values, skipTimestamp: compressedHeader != nil)
     if let timestamp { lastTimestamp = timestamp }
+  }
+
+  private mutating func compressedLocalType(for local: UInt8, definition: LocalTypeDef) -> UInt8? {
+    if let alias = compressedDefinitions.first(where: { $0.value == local })?.key { return alias }
+    // Start at the high end so automatically allocated handles can fill from zero.
+    guard
+      let alias = (UInt8(0)..<4).reversed().first(where: {
+        definitions[$0] == nil && compressedDefinitions[$0] == nil
+      })
+    else { return nil }
+    emitDefinition(definition, localType: alias, skipTimestamp: true)
+    compressedDefinitions[alias] = local
+    return alias
   }
 
   // MARK: - Finish
@@ -335,8 +345,6 @@ public struct FITWriter: Sendable {
 
 /// Internal: stored definition for a local message type.
 private struct LocalTypeDef: Sendable {
-  var compressed = false
-  let local: UInt8
   let globalMessageNumber: UInt16
   let fields: [(number: UInt8, size: Int, baseType: BaseType)]
   let devFields:

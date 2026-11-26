@@ -35,7 +35,7 @@ public struct FITActivitySession: Sendable {
 }
 
 public enum FITActivityEncoder {
-  /// Write one activity, in chronological order. Recorded lap durations include subsecond precision.
+  /// Write one activity in chronological order. Laps within a session share boundary timestamps.
   public static func encode(
     sessions: [FITActivitySession], localTimestamp: UInt32? = nil,
     useCompressedTimestamps: Bool = false
@@ -68,8 +68,10 @@ public enum FITActivityEncoder {
         (FITRecordField.enhancedSpeed, 4, .uint32), (FITRecordField.altitude, 2, .uint16),
         (FITRecordField.speed, 2, .uint16),
       ])
+    // Keep summary and event definitions outside the compressed timestamp slots.
     let lapType = try writer.define(
       globalMessageNumber: FITGlobalMessage.lap,
+      localType: 4,
       fields: [
         (FITLapField.messageIndex, 2, .uint16), (FITLapField.startTime, 4, .uint32),
         (FITLapField.timestamp, 4, .uint32),
@@ -79,6 +81,7 @@ public enum FITActivityEncoder {
       ])
     let sessionType = try writer.define(
       globalMessageNumber: FITGlobalMessage.session,
+      localType: 5,
       fields: [
         (FITSessionField.messageIndex, 2, .uint16), (FITSessionField.startTime, 4, .uint32),
         (FITSessionField.timestamp, 4, .uint32),
@@ -89,6 +92,7 @@ public enum FITActivityEncoder {
       ])
     let event = try writer.define(
       globalMessageNumber: FITGlobalMessage.event,
+      localType: 6,
       fields: [
         (FITEventField.timestamp, 4, .uint32), (FITEventField.event, 1, .enumType),
         (FITEventField.eventType, 1, .enumType),
@@ -111,20 +115,16 @@ public enum FITActivityEncoder {
       let sport = session.sport.map { Value.enumType($0.rawValue) } ?? .invalid
       let subSport = session.subSport.map { Value.enumType($0.rawValue) } ?? .invalid
       // A paused lap's totals do not tell us when the pauses occurred.
-      let continuous =
-        session.laps.allSatisfy {
-          let wallMilliseconds = (Int64($0.endTime) - Int64($0.startTime)) * 1000
-          return $0.timerMilliseconds == $0.elapsedMilliseconds
-            && abs(wallMilliseconds - Int64($0.elapsedMilliseconds)) < 1000
-        } && zip(session.laps, session.laps.dropFirst()).allSatisfy { $0.endTime == $1.startTime }
+      let continuous = session.laps.allSatisfy { $0.timerMilliseconds == $0.elapsedMilliseconds }
       if continuous {
         try writer.write(
           localType: event,
           values: [.uint32(start), .enumType(FITEvent.timer.rawValue), .enumType(FITEventType.start.rawValue)])
       }
       for lap in session.laps {
-        guard lap.startTime >= endTime, lap.endTime >= lap.startTime, lap.endTime != .max,
-          lap.timerMilliseconds <= lap.elapsedMilliseconds, lap.elapsedMilliseconds != .max
+        guard lap.startTime == endTime, lap.endTime >= lap.startTime, lap.endTime != .max,
+          lap.timerMilliseconds <= lap.elapsedMilliseconds, lap.elapsedMilliseconds != .max,
+          elapsedMatchesTimestamps(Int64(lap.elapsedMilliseconds), start: lap.startTime, end: lap.endTime)
         else { throw .invalidLap(lapIndex) }
         let lapDistance = lap.distanceMeters.flatMap { scaled($0, by: 100) }
         guard lap.distanceMeters == nil || lapDistance != nil else { throw .invalidLap(lapIndex) }
@@ -145,7 +145,6 @@ public enum FITActivityEncoder {
             .uint32(lap.elapsedMilliseconds), .uint32(lap.timerMilliseconds),
             lapDistance.map(Value.uint32) ?? .invalid, sport, subSport,
           ])
-        elapsed += UInt64(lap.startTime - endTime) * 1000
         endTime = lap.endTime
         elapsed += UInt64(lap.elapsedMilliseconds)
         timer += UInt64(lap.timerMilliseconds)
@@ -161,7 +160,9 @@ public enum FITActivityEncoder {
           localType: event,
           values: [.uint32(endTime), .enumType(FITEvent.timer.rawValue), .enumType(FITEventType.stopAll.rawValue)])
       }
-      guard elapsed < UInt32.max, timer < UInt32.max, (distance ?? 0) < UInt32.max else {
+      guard elapsed < UInt32.max, timer < UInt32.max, (distance ?? 0) < UInt32.max,
+        elapsedMatchesTimestamps(Int64(elapsed), start: start, end: endTime)
+      else {
         throw .invalidSession(sessionIndex)
       }
       try writer.write(
@@ -177,6 +178,7 @@ public enum FITActivityEncoder {
     guard pointIndex > 0, activityTimer < UInt32.max else { throw .invalidActivity }
     let activity = try writer.define(
       globalMessageNumber: FITGlobalMessage.activity,
+      localType: 7,
       fields: [
         (FITActivityField.timestamp, 4, .uint32), (FITActivityField.totalTimerTime, 4, .uint32),
         (FITActivityField.numSessions, 2, .uint16), (FITActivityField.localTimestamp, 4, .uint32),
@@ -188,6 +190,12 @@ public enum FITActivityEncoder {
         localTimestamp.map(Value.uint32) ?? .invalid,
       ])
     return try writer.finish()
+  }
+
+  private static func elapsedMatchesTimestamps(_ elapsed: Int64, start: UInt32, end: UInt32) -> Bool {
+    let wallMilliseconds = (Int64(end) - Int64(start)) * 1000
+    // The fractional parts of the start and end timestamps are unavailable.
+    return abs(wallMilliseconds - elapsed) < 1000
   }
 
   private static func scaled(_ value: Double, by scale: Double) -> UInt32? {
